@@ -1,0 +1,66 @@
+BasedOnStyle: LLVM
+
+ColumnLimit: 100
+
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ConstructorInitializerIndentWidth: 4
+AccessModifierOffset: -4
+TabWidth: 4
+UseTab: Never
+Cpp11BracedListStyle: true
+
+Standard: c++20
+
+MaxEmptyLinesToKeep: 1
+SeparateDefinitionBlocks: Always
+RemoveEmptyLinesInUnwrappedLines: true
+
+AlignAfterOpenBracket: BlockIndent
+AlignConsecutiveAssignments: None
+AlignConsecutiveDeclarations: None
+AlignOperands: DontAlign
+PointerAlignment: Left
+ReferenceAlignment: Left
+SpaceBeforeCpp11BracedList: false
+BreakBeforeBraces: Attach
+
+BinPackLongBracedList: false
+BinPackArguments: false
+BinPackParameters: OnePerLine
+AllowAllArgumentsOnNextLine: false
+AllowAllParametersOfDeclarationOnNextLine: false
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortBlocksOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: true
+
+SpaceBeforeParens: ControlStatements
+SpacesInParentheses: false
+SpacesInSquareBrackets: false
+SpaceAfterCStyleCast: true
+SpacesBeforeTrailingComments: 1
+AlignTrailingComments:
+    Kind: Never
+
+SortIncludes: CaseSensitive
+
+ReflowComments: true
+IndentCaseLabels: true
+IndentPPDirectives: AfterHash
+PPIndentWidth: 1
+
+PackConstructorInitializers: Never
+BreakConstructorInitializers: BeforeColon
+BreakBeforeBinaryOperators: NonAssignment
+BreakInheritanceList: BeforeColon
+FixNamespaceComments: true
+ShortNamespaceLines: 0
+IncludeBlocks: Preserve
+IndentWrappedFunctionNames: true
+
+BreakTemplateDeclarations: Yes
+IndentRequiresClause: false
+RequiresClausePosition: SingleLine
+PenaltyReturnTypeOnItsOwnLine: 1000000
