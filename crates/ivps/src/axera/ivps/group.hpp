@@ -292,10 +292,6 @@ public:
     /// with the frame's last copy; `nullopt` on timeout.
     [[nodiscard]] std::expected<std::optional<Frame>, std::string> receive(Timeout timeout) const;
 
-    /// A pollable fd that becomes readable when a frame is ready
-    /// (`AX_IVPS_GetChnFd`); owned by the SDK, see `Ivps::close_all_fds`.
-    [[nodiscard]] std::expected<int, std::string> fd() const;
-
     [[nodiscard]] std::expected<ChannelPause, std::string> pause() const;
 
     [[nodiscard]] std::expected<void, std::string> set_output(Slot slot, const ChannelOutput& output) const;
@@ -318,12 +314,14 @@ private:
     std::size_t index_;
 };
 
-/// A running IVPS group (`AX_IVPS_CreateGrpEx` + `SetPipelineAttr` + pool
+/// A running IVPS group (`AX_IVPS_CreateGrp` / `CreateGrpEx` + `SetPipelineAttr` + pool
 /// attributes + `EnableChn` + `StartGrp`, in one step; torn down in reverse).
 /// A shared handle.
 class Group {
 public:
     [[nodiscard]] static std::expected<Group, std::string> create(const Ivps& ivps, const GroupConfig& config);
+    [[nodiscard]] static std::expected<Group, std::string>
+        create_at(const Ivps& ivps, std::int32_t id, const GroupConfig& config);
 
     Group(const Group&)            = default;
     Group& operator=(const Group&) = default;
@@ -369,6 +367,8 @@ private:
     friend class Channel;
     friend class Backup;
     struct State;
+    [[nodiscard]] static std::expected<Group, std::string>
+        create_impl(const Ivps& ivps, std::optional<std::int32_t> id, const GroupConfig& config);
 
     Group(std::shared_ptr<const State> state, std::int32_t id, std::size_t channels) noexcept
         : state_{std::move(state)}, id_{id}, channels_{channels} {}

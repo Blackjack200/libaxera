@@ -224,9 +224,6 @@ public:
     /// The next encoded packet (`AX_VENC_GetStream`); `nullopt` on timeout.
     [[nodiscard]] std::expected<std::optional<Stream>, std::string> receive(Timeout timeout) const;
 
-    /// A pollable fd, readable while packets are pending (`AX_VENC_GetFd`).
-    [[nodiscard]] std::expected<int, std::string> fd() const;
-
     /// Drop queued frames and packets (`AX_VENC_ResetChn`); refused while encoding.
     [[nodiscard]] std::expected<void, std::string> reset() const;
 
@@ -254,10 +251,12 @@ private:
     friend class SelectGroup;
 };
 
-/// An H.264/H.265 channel (`AX_VENC_CreateChnEx` / `DestroyChn`). A shared handle.
+/// An H.264/H.265 channel (`AX_VENC_CreateChn` / `CreateChnEx` / `DestroyChn`). A shared handle.
 class VideoChannel : public Channel {
 public:
     [[nodiscard]] static std::expected<VideoChannel, std::string> create(const Venc& venc, const VideoChannelConfig& config);
+    [[nodiscard]] static std::expected<VideoChannel, std::string>
+        create_at(const Venc& venc, std::int32_t id, const VideoChannelConfig& config);
 
     /// `AX_VENC_GetChnAttr` / `SetChnAttr` (resolution, rate control, GOP, ...).
     /// The codec cannot change.
@@ -297,6 +296,8 @@ private:
 class JpegChannel : public Channel {
 public:
     [[nodiscard]] static std::expected<JpegChannel, std::string> create(const Venc& venc, const JpegChannelConfig& config);
+    [[nodiscard]] static std::expected<JpegChannel, std::string>
+        create_at(const Venc& venc, std::int32_t id, const JpegChannelConfig& config);
 
     [[nodiscard]] std::expected<JpegChannelConfig, std::string> config() const;
     [[nodiscard]] std::expected<void, std::string> set_config(const JpegChannelConfig& config) const;

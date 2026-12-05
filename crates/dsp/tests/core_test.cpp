@@ -120,6 +120,8 @@ protected:
 TEST(Firmware, RejectsEmptyAndRepeatedRegions) {
     EXPECT_FALSE(dsp::Firmware::of({}));
     EXPECT_FALSE(dsp::Firmware::of({{dsp::Region::sram, "a"}, {dsp::Region::sram, "b"}}));
+    EXPECT_FALSE(dsp::Firmware::of({{static_cast<dsp::Region>(255), "a"}}));
+    EXPECT_FALSE(dsp::Firmware::of({{dsp::Region::sram, ""}}));
     const auto fw = dsp::Firmware::of({{dsp::Region::itcm, "i"}, {dsp::Region::dtcm, "d"}, {dsp::Region::sram, "s"}});
     ASSERT_TRUE(fw);
     EXPECT_EQ(fw->segments().size(), 3U);

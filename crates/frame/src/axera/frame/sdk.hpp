@@ -30,5 +30,4 @@ namespace axera::sdk {
 
 [[nodiscard]] std::expected<Frame, std::string>
     adopt(const Sys& sys, const AX_VIDEO_FRAME_INFO_T& frame, std::shared_ptr<const void> owner);
-
 } // namespace axera::sdk

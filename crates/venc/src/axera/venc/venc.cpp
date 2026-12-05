@@ -1029,11 +1029,6 @@ std::expected<CmmBuffer<C>, std::string> Venc::encode_jpeg(
     if (!image) {
         return std::unexpected(std::string{"encoded JPEG outside the output buffer"});
     }
-    if constexpr (C == Caching::cached) {
-        if (auto ok = image->invalidate(); !ok) {
-            return std::unexpected(std::move(ok).error());
-        }
-    }
     return *image;
 }
 
@@ -1299,14 +1294,6 @@ std::expected<std::optional<Stream>, std::string> Channel::receive(Timeout timeo
     return stream;
 }
 
-std::expected<int, std::string> Channel::fd() const {
-    const AX_S32 fd = AX_VENC_GetFd(id_);
-    if (fd < 0) {
-        return std::unexpected(call_failed("AX_VENC_GetFd", fd));
-    }
-    return fd;
-}
-
 std::expected<void, std::string> Channel::reset() const {
     if (auto ok = check_status("AX_VENC_ResetChn", AX_VENC_ResetChn(id_)); !ok) {
         return ok;
@@ -1442,9 +1429,11 @@ std::expected<Delivery, std::string>
 
 namespace {
 
-[[nodiscard]] std::expected<VENC_CHN, std::string> create_channel(const AX_VENC_CHN_ATTR_T& attr) {
-    VENC_CHN id = -1;
-    if (auto ok = check_status("AX_VENC_CreateChnEx", AX_VENC_CreateChnEx(&id, &attr)); !ok) {
+[[nodiscard]] std::expected<VENC_CHN, std::string>
+    create_channel(const AX_VENC_CHN_ATTR_T& attr, std::optional<VENC_CHN> requested_id = std::nullopt) {
+    VENC_CHN id         = requested_id.value_or(-1);
+    const AX_S32 status = requested_id ? AX_VENC_CreateChn(id, &attr) : AX_VENC_CreateChnEx(&id, &attr);
+    if (auto ok = check_status(requested_id ? "AX_VENC_CreateChn" : "AX_VENC_CreateChnEx", status); !ok) {
         return std::unexpected(std::move(ok).error());
     }
     return id;
@@ -1460,6 +1449,16 @@ namespace {
 std::expected<VideoChannel, std::string> VideoChannel::create(const Venc& venc, const VideoChannelConfig& config) {
     const AX_VENC_CHN_ATTR_T attr = to_sdk(config);
     auto id                       = create_channel(attr);
+    if (!id) {
+        return std::unexpected(std::move(id).error());
+    }
+    return VideoChannel{std::make_shared<const State>(venc, *id, config.codec.payload()), *id};
+}
+
+std::expected<VideoChannel, std::string>
+    VideoChannel::create_at(const Venc& venc, std::int32_t requested_id, const VideoChannelConfig& config) {
+    const AX_VENC_CHN_ATTR_T attr = to_sdk(config);
+    auto id                       = create_channel(attr, requested_id);
     if (!id) {
         return std::unexpected(std::move(id).error());
     }
@@ -1643,6 +1642,16 @@ std::expected<void, std::string> VideoChannel::request_idr(IdrTiming timing) con
 std::expected<JpegChannel, std::string> JpegChannel::create(const Venc& venc, const JpegChannelConfig& config) {
     const AX_VENC_CHN_ATTR_T attr = to_sdk(config);
     auto id                       = create_channel(attr);
+    if (!id) {
+        return std::unexpected(std::move(id).error());
+    }
+    return JpegChannel{std::make_shared<const State>(venc, *id, config.mode.payload()), *id};
+}
+
+std::expected<JpegChannel, std::string>
+    JpegChannel::create_at(const Venc& venc, std::int32_t requested_id, const JpegChannelConfig& config) {
+    const AX_VENC_CHN_ATTR_T attr = to_sdk(config);
+    auto id                       = create_channel(attr, requested_id);
     if (!id) {
         return std::unexpected(std::move(id).error());
     }

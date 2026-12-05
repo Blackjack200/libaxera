@@ -89,10 +89,14 @@ struct PlanePlacement {
     std::vector<PlanePlacement> planes;
     std::uint64_t offset = 0;
     for (const PlaneFormat& p : planes_of(type)) {
-        const std::uint32_t pstride = stride >> p.horizontal_shift;
-        const std::uint32_t rows    = (height + (1U << p.vertical_shift) - 1U) >> p.vertical_shift;
+        const std::uint32_t pstride   = stride >> p.horizontal_shift;
+        const std::uint64_t rows      = (std::uint64_t{height} + (1U << p.vertical_shift) - 1U) >> p.vertical_shift;
+        const std::uint64_t row_bytes = std::uint64_t{pstride} * p.bits_per_pixel / 8U;
+        if (rows > (UINT32_MAX - offset) / row_bytes) {
+            return {std::move(planes), std::uint64_t{UINT32_MAX} + 1U};
+        }
         planes.push_back({pstride, offset});
-        offset += (std::uint64_t{pstride} * rows * p.bits_per_pixel + 7U) / 8U;
+        offset += row_bytes * rows;
     }
     return {std::move(planes), offset};
 }
@@ -271,7 +275,8 @@ std::optional<Image>
         return std::nullopt;
     }
     CmmBuffer<C> copy = buffer;
-    return Image{type, width, height, stride, buffer.phys(), copy.bytes(), std::make_shared<const CmmBuffer<C>>(copy)};
+    return Image{type, width, height, stride, buffer.phys(), copy.bytes().first(static_cast<std::size_t>(total)),
+                 std::make_shared<const CmmBuffer<C>>(copy)};
 }
 
 template std::optional<Image>

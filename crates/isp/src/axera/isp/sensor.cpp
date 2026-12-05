@@ -23,6 +23,8 @@
 #include <ax_isp_api.h>
 #include <ax_sensor_struct.h>
 
+extern "C" AX_S32 AX_ISP_ResetSensor(AX_U8 nPipeId, AX_U32 nResetGpio);
+
 namespace axera::isp {
 
 static_assert(static_cast<int>(MasterSlave::sync_slave) == AX_SNS_SYNC_SLAVE);
@@ -43,6 +45,10 @@ using Library = std::unique_ptr<void, DlClose>;
 /// `dlopen` + `dlsym`, with the loader's diagnostics.
 [[nodiscard]] std::expected<std::pair<Library, void*>, std::string> open_symbol(std::string_view library,
                                                                                std::string_view symbol) {
+    if (library.empty() || symbol.empty() || library.find('\0') != std::string_view::npos
+        || symbol.find('\0') != std::string_view::npos) {
+        return std::unexpected(std::string{"library path and symbol must be non-empty and contain no NUL"});
+    }
     const std::string path{library};
     const std::string name{symbol};
     Library lib{dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL)};
@@ -296,6 +302,10 @@ std::expected<FunctionMask, std::string> Sensor::function_mask() const {
         return std::unexpected(std::move(ok).error());
     }
     return FunctionMask{m.u32Key & 0xFFFFU};
+}
+
+std::expected<void, std::string> Sensor::reset(std::uint32_t reset_gpio) const {
+    return check_status("AX_ISP_ResetSensor", AX_ISP_ResetSensor(pipe().value(), reset_gpio));
 }
 
 std::expected<void, std::string> Sensor::flush() const {

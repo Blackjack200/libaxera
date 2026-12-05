@@ -119,6 +119,7 @@ protected:
         const std::vector<axera::TensorView> in{axera::TensorView::of(input)};
         const auto ran = context_->run(in, views);
         EXPECT_TRUE(ran) << ran.error();
+        EXPECT_TRUE(outputs[0].invalidate()); // drop stale lines before the CPU reads the NPU's result
         const auto values = ai::elements(model_->io().outputs[0], std::as_const(outputs[0]).bytes());
         EXPECT_TRUE(values) << values.error();
         return values ? *values : std::vector<double>{};
@@ -140,7 +141,8 @@ TEST_F(Npu, ZeroCopyInputEqualsACopiedInput) {
     auto copy = axera::CachedBuffer::allocate(*sys_, input_->bytes(), "e2e_npu_input_copy");
     ASSERT_TRUE(copy) << copy.error();
     std::ranges::copy(std::as_const(*tensor).bytes(), copy->bytes().begin());
-    const std::vector<double> copied = infer(*copy); // cached: the engine flushes it
+    ASSERT_TRUE(copy->flush()); // cached: write the copy back before the NPU reads it
+    const std::vector<double> copied = infer(*copy);
     ASSERT_FALSE(in_place.empty());
     EXPECT_EQ(in_place, copied) << "the NPU saw different inputs";
     EXPECT_EQ(infer(*tensor), in_place) << "inference is deterministic";
@@ -205,6 +207,7 @@ TEST_F(Npu, IvpsPreparedInputAgreesWithTheCpuPreparedOne) {
     auto cpu = axera::CachedBuffer::allocate(*sys_, input_->bytes(), "e2e_npu_cpu_input");
     ASSERT_TRUE(cpu) << cpu.error();
     std::ranges::copy(cpu_inputs[best_range], cpu->bytes().begin());
+    ASSERT_TRUE(cpu->flush());
     const std::vector<double> from_cpu = infer(*cpu);
     ASSERT_EQ(from_ivps.size(), from_cpu.size());
     const double similarity = ai::cosine(from_ivps, from_cpu);

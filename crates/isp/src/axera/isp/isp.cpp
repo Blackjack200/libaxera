@@ -138,6 +138,7 @@ struct Plugins {
     std::mutex mutex;
     std::array<std::shared_ptr<AeCallbacks>, PipeId::limit> ae{};
     std::array<std::shared_ptr<AwbCallbacks>, PipeId::limit> awb{};
+    std::array<std::shared_ptr<LscCallbacks>, PipeId::limit> lsc{};
 };
 
 Plugins& plugins() {
@@ -236,6 +237,133 @@ AX_S32 awb_exit(AX_U8 pipe) {
         cb->exit(*PipeId::of(pipe));
     }
     return 0;
+}
+
+[[nodiscard]] LscInput decode(const AX_ISP_LSC_INPUT_INFO_T& input) noexcept {
+    LscInput out{};
+    std::ranges::copy(input.uTotalGain, out.total_gain.begin());
+    out.lux = input.uLux;
+    out.color_temperature = input.uColorTemp;
+    out.saturation = input.uSaturation;
+    out.sequence = input.sLscStat.uSeqNum;
+    out.timestamp = input.sLscStat.uTimestamp;
+    const AX_LSC_GRID_STAT_T& stats = input.sLscStat.sLscGridStat;
+    out.statistics.valid = stats.uValid != 0;
+    out.statistics.rows = stats.uZoneRowSize;
+    out.statistics.columns = stats.uZoneColumnSize;
+    out.statistics.channels = stats.uChnNum;
+    std::size_t index = 0;
+    for (const auto& grid : stats.sGridStats) {
+        std::ranges::copy(grid.uGridSum, out.statistics.grids.at(index).sum.begin());
+        std::ranges::copy(grid.uGridNum, out.statistics.grids.at(index).count.begin());
+        ++index;
+    }
+    return out;
+}
+
+[[nodiscard]] LscTable decode(const AX_ISP_LSC_TABLE_T& input) noexcept {
+    LscTable out{};
+    out.mesh_rows = input.nMeshRows;
+    out.mesh_columns = input.nMeshCols;
+    std::size_t row_index = 0;
+    for (const auto& row : std::span{input.nRRMeshLut}) {
+        std::ranges::copy(row, std::span{out.rr}.subspan(row_index * LscTable::columns, LscTable::columns).begin());
+        ++row_index;
+    }
+    row_index = 0;
+    for (const auto& row : std::span{input.nGRMeshLut}) {
+        std::ranges::copy(row, std::span{out.gr}.subspan(row_index * LscTable::columns, LscTable::columns).begin());
+        ++row_index;
+    }
+    row_index = 0;
+    for (const auto& row : std::span{input.nGBMeshLut}) {
+        std::ranges::copy(row, std::span{out.gb}.subspan(row_index * LscTable::columns, LscTable::columns).begin());
+        ++row_index;
+    }
+    row_index = 0;
+    for (const auto& row : std::span{input.nBBMeshLut}) {
+        std::ranges::copy(row, std::span{out.bb}.subspan(row_index * LscTable::columns, LscTable::columns).begin());
+        ++row_index;
+    }
+    return out;
+}
+
+void encode(const LscTable& input, AX_ISP_LSC_TABLE_T& out) noexcept {
+    out.nMeshRows = input.mesh_rows;
+    out.nMeshCols = input.mesh_columns;
+    std::size_t row_index = 0;
+    for (auto& row : std::span{out.nRRMeshLut}) {
+        std::ranges::copy(std::span{input.rr}.subspan(row_index * LscTable::columns, LscTable::columns), row);
+        ++row_index;
+    }
+    row_index = 0;
+    for (auto& row : std::span{out.nGRMeshLut}) {
+        std::ranges::copy(std::span{input.gr}.subspan(row_index * LscTable::columns, LscTable::columns), row);
+        ++row_index;
+    }
+    row_index = 0;
+    for (auto& row : std::span{out.nGBMeshLut}) {
+        std::ranges::copy(std::span{input.gb}.subspan(row_index * LscTable::columns, LscTable::columns), row);
+        ++row_index;
+    }
+    row_index = 0;
+    for (auto& row : std::span{out.nBBMeshLut}) {
+        std::ranges::copy(std::span{input.bb}.subspan(row_index * LscTable::columns, LscTable::columns), row);
+        ++row_index;
+    }
+}
+
+AX_S32 lsc_init(AX_U8 pipe, AX_ISP_LSC_TABLE_T* result) {
+    auto cb = slot(plugins().lsc, pipe);
+    if (!cb || !cb->init || result == nullptr || pipe >= PipeId::limit) {
+        return plugin_failed;
+    }
+    try {
+        LscTable table = decode(*result);
+        auto ok = cb->init(*PipeId::of(pipe), table);
+        if (!ok) {
+            return plugin_failed;
+        }
+        encode(table, *result);
+        return 0;
+    } catch (...) {
+        return plugin_failed;
+    }
+}
+
+AX_S32 lsc_run(AX_U8 pipe, AX_ISP_LSC_INPUT_INFO_T input, AX_BOOL* update, AX_ISP_LSC_TABLE_T* result) {
+    auto cb = slot(plugins().lsc, pipe);
+    if (!cb || !cb->run || update == nullptr || result == nullptr || pipe >= PipeId::limit) {
+        return plugin_failed;
+    }
+    try {
+        bool should_update = *update != AX_FALSE;
+        LscTable table = decode(*result);
+        auto ok = cb->run(*PipeId::of(pipe), decode(input), should_update, table);
+        if (!ok) {
+            return plugin_failed;
+        }
+        *update = should_update ? AX_TRUE : AX_FALSE;
+        encode(table, *result);
+        return 0;
+    } catch (...) {
+        return plugin_failed;
+    }
+}
+
+AX_S32 lsc_exit(AX_U8 pipe) {
+    auto cb = slot(plugins().lsc, pipe);
+    if (!cb || pipe >= PipeId::limit) {
+        return plugin_failed;
+    }
+    try {
+        if (cb->exit) {
+            cb->exit(*PipeId::of(pipe));
+        }
+        return 0;
+    } catch (...) {
+        return plugin_failed;
+    }
 }
 
 /// Undo steps of a staged bring-up, run in reverse.
@@ -366,6 +494,25 @@ std::expected<IspPipe, std::string> IspPipe::create(const vin::Pipe& pipe, IspSe
             return std::unexpected(std::move(ok).error());
         }
         done.add(undo("AX_ISP_UnRegisterAwbLibCallback", [p] { return AX_ISP_UnRegisterAwbLibCallback(p); }));
+    }
+
+    if (setup.lsc.user_) {
+        {
+            const std::scoped_lock lock{plugins().mutex};
+            if (plugins().lsc.at(p)) {
+                return std::unexpected(std::format("AX_ISP_RegisterLscLibCallback: pipe {} already has user LSC", p));
+            }
+            plugins().lsc.at(p) = setup.lsc.user_;
+        }
+        done.add([p] {
+            const std::scoped_lock lock{plugins().mutex};
+            plugins().lsc.at(p).reset();
+        });
+        AX_ISP_LSC_REGFUNCS_T funcs{lsc_init, lsc_run, lsc_exit};
+        if (auto ok = step("AX_ISP_RegisterLscLibCallback", AX_ISP_RegisterLscLibCallback(p, &funcs)); !ok) {
+            return std::unexpected(std::move(ok).error());
+        }
+        done.add(undo("AX_ISP_UnRegisterLscLibCallback", [p] { return AX_ISP_UnRegisterLscLibCallback(p); }));
     }
 
     if (setup.tuning_file) {

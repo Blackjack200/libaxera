@@ -291,7 +291,6 @@ std::optional<PixelFormat> from_sdk(AX_IMG_FORMAT_E format) noexcept {
 AX_VIDEO_FRAME_T to_sdk(const Frame& frame) noexcept { return FrameSdkAccess::to_sdk(frame); }
 
 AX_VIDEO_FRAME_INFO_T to_sdk_info(const Frame& frame) noexcept { return FrameSdkAccess::to_sdk_info(frame); }
-
 std::expected<Frame, std::string>
     adopt(const Sys& sys, const AX_VIDEO_FRAME_T& frame, std::shared_ptr<const void> owner) {
     return FrameSdkAccess::adopt(sys, frame, 0, false, std::move(owner));

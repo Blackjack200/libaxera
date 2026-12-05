@@ -80,6 +80,11 @@ TEST(Layout, RejectsWhatCannotBeLaidOut) {
     EXPECT_FALSE(ImageLayout::create(PixelFormat::argb8888, 65536, 65536));             // > 4 GiB
 }
 
+TEST(Layout, RejectsOverflowingDimensions) {
+    EXPECT_FALSE(ImageLayout::create(PixelFormat::argb8888, 1U << 30U, 1U << 31U));
+    EXPECT_FALSE(ImageLayout::with_stride(PixelFormat::yuv420_semiplanar, 1, UINT32_MAX, 1));
+}
+
 // --- Frames on the board ---------------------------------------------------------------
 
 class Frames : public ::testing::Test {

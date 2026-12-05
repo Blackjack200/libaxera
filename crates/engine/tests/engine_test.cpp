@@ -67,11 +67,11 @@ protected:
         return model ? std::optional{*model} : std::nullopt;
     }
 
-    /// One cached CMM buffer per tensor, sized as the model asks.
-    std::vector<axera::CachedBuffer> buffers_for(const std::vector<axera::TensorInfo>& tensors) {
-        std::vector<axera::CachedBuffer> out;
+    /// One uncached CMM buffer per tensor, sized as the model asks.
+    std::vector<axera::UncachedBuffer> buffers_for(const std::vector<axera::TensorInfo>& tensors) {
+        std::vector<axera::UncachedBuffer> out;
         for (const auto& t : tensors) {
-            auto b = axera::CachedBuffer::allocate(*sys_, t.size_bytes, "t_npu_io");
+            auto b = axera::UncachedBuffer::allocate(*sys_, t.size_bytes, "t_npu_io");
             EXPECT_TRUE(b) << b.error();
             if (b) {
                 std::ranges::fill(b->bytes(), std::byte{0});
@@ -152,8 +152,8 @@ TEST_F(Engine, RunsAnInference) {
         const auto ran = context->run(in_views, out_views);
         ASSERT_TRUE(ran) << ran.error();
     }
-    // The run wrote the outputs (and invalidated them for the CPU).
-    const bool written = std::ranges::any_of(outputs, [](const axera::CachedBuffer& b) {
+    // The run wrote the outputs.
+    const bool written = std::ranges::any_of(outputs, [](const axera::UncachedBuffer& b) {
         return std::ranges::any_of(b.bytes(), [](std::byte x) { return x != std::byte{0xEE}; });
     });
     EXPECT_TRUE(written);
@@ -209,8 +209,8 @@ TEST_F(Engine, ContextsRunIndependently) {
 
 /// Buffers and views for one context's IO.
 struct Io {
-    std::vector<axera::CachedBuffer> inputs;
-    std::vector<axera::CachedBuffer> outputs;
+    std::vector<axera::UncachedBuffer> inputs;
+    std::vector<axera::UncachedBuffer> outputs;
     std::vector<TensorView> in_views;
     std::vector<TensorView> out_views;
 };
@@ -326,28 +326,30 @@ TEST_F(EngineIo, ContextsInTwoThreadsAgreeWithASerialRun) {
     EXPECT_EQ(b.get(), "");
 }
 
-TEST_F(EngineIo, UncachedBuffersWorkToo) {
+TEST_F(EngineIo, CachedBuffersWithCallerMaintenanceWorkToo) {
     const auto model = load();
     if (!model) {
         GTEST_SKIP() << "no model at " << model_path();
     }
     const auto context = model->create_context();
     ASSERT_TRUE(context);
-    Io cached = io_for(*model, 3);
-    ASSERT_TRUE(context->run(cached.in_views, cached.out_views));
+    Io uncached = io_for(*model, 3);
+    ASSERT_TRUE(context->run(uncached.in_views, uncached.out_views));
 
-    std::vector<axera::UncachedBuffer> inputs;
-    std::vector<axera::UncachedBuffer> outputs;
+    // As the SDK samples do: flush inputs before the run, invalidate outputs after.
+    std::vector<axera::CachedBuffer> inputs;
+    std::vector<axera::CachedBuffer> outputs;
     std::vector<TensorView> in_views;
     std::vector<TensorView> out_views;
     for (std::size_t i = 0; i < model->io().inputs.size(); ++i) {
-        auto b = axera::UncachedBuffer::allocate(*sys_, model->io().inputs[i].size_bytes, "t_npu_io");
+        auto b = axera::CachedBuffer::allocate(*sys_, model->io().inputs[i].size_bytes, "t_npu_io");
         ASSERT_TRUE(b) << b.error();
-        std::ranges::copy(cached.inputs[i].bytes(), b->bytes().begin());
+        std::ranges::copy(uncached.inputs[i].bytes(), b->bytes().begin());
+        ASSERT_TRUE(b->flush());
         inputs.push_back(*b);
     }
     for (const auto& t : model->io().outputs) {
-        auto b = axera::UncachedBuffer::allocate(*sys_, t.size_bytes, "t_npu_io");
+        auto b = axera::CachedBuffer::allocate(*sys_, t.size_bytes, "t_npu_io");
         ASSERT_TRUE(b) << b.error();
         outputs.push_back(*b);
     }
@@ -359,7 +361,8 @@ TEST_F(EngineIo, UncachedBuffersWorkToo) {
     }
     ASSERT_TRUE(context->run(in_views, out_views));
     for (std::size_t i = 0; i < outputs.size(); ++i) {
-        EXPECT_TRUE(std::ranges::equal(outputs[i].bytes(), cached.outputs[i].bytes())) << "output " << i;
+        ASSERT_TRUE(outputs[i].invalidate());
+        EXPECT_TRUE(std::ranges::equal(outputs[i].bytes(), uncached.outputs[i].bytes())) << "output " << i;
     }
 }
 
@@ -401,13 +404,66 @@ TEST_F(EngineIo, IoCountsAndSizesAreChecked) {
     EXPECT_FALSE(context->run(extra, io.out_views)) << "one input too many";
     EXPECT_FALSE(context->run(io.in_views, {})) << "no outputs";
 
-    auto small = axera::CachedBuffer::allocate(*sys_, model->io().outputs.front().size_bytes - 64, "t_npu_small");
+    auto small = axera::UncachedBuffer::allocate(*sys_, model->io().outputs.front().size_bytes - 64, "t_npu_small");
     ASSERT_TRUE(small) << small.error();
     std::vector<TensorView> short_outputs = io.out_views;
     short_outputs.front()                 = TensorView::of(*small);
     const auto ran                        = context->run(io.in_views, short_outputs);
     ASSERT_FALSE(ran) << "an output buffer 64 bytes short must be refused before the NPU writes past it";
     EXPECT_NE(ran.error().find("needs"), std::string::npos) << ran.error();
+
+    const auto& shape = model->io().inputs.front().shape;
+    ASSERT_TRUE(std::ranges::any_of(shape, [](std::int32_t size) { return size > 1; }));
+    std::vector<TensorView> strided_inputs = io.in_views;
+    strided_inputs.front() = TensorView::strided(io.inputs.front(), std::vector<std::int32_t>(shape.size(), INT32_MAX));
+    const auto outside = context->run(strided_inputs, io.out_views);
+    ASSERT_FALSE(outside);
+    EXPECT_NE(outside.error().find("strides"), std::string::npos) << outside.error();
+
+    std::vector<std::int32_t> negative(shape.size(), 0);
+    negative.front() = -1;
+    strided_inputs.front() = TensorView::strided(io.inputs.front(), std::move(negative));
+    const auto before = context->run(strided_inputs, io.out_views);
+    ASSERT_FALSE(before);
+    EXPECT_NE(before.error().find("stride"), std::string::npos) << before.error();
+}
+
+TEST_F(EngineIo, ContiguousCustomStridesPreserveInference) {
+    const auto model = load();
+    if (!model) {
+        GTEST_SKIP() << "no model at " << model_path();
+    }
+    const auto& tensor = model->io().inputs.front();
+    if (tensor.data_type != axera::DataType::uint8) {
+        GTEST_SKIP() << "the model input is not uint8";
+    }
+    std::vector<std::int32_t> strides(tensor.shape.size());
+    std::uint64_t bytes = 1;
+    for (std::size_t dimension = strides.size(); dimension-- > 0;) {
+        if (tensor.shape[dimension] <= 0 || bytes > INT32_MAX) {
+            GTEST_SKIP() << "the model has no representable contiguous stride";
+        }
+        strides[dimension] = static_cast<std::int32_t>(bytes);
+        bytes *= static_cast<std::uint32_t>(tensor.shape[dimension]);
+    }
+    if (bytes != tensor.size_bytes) {
+        GTEST_SKIP() << "the input has a non-contiguous model layout";
+    }
+
+    const auto context = model->create_context();
+    ASSERT_TRUE(context) << context.error();
+    Io io = io_for(*model, 7);
+    ASSERT_TRUE(context->run(io.in_views, io.out_views));
+    std::vector<std::vector<std::byte>> expected;
+    for (const auto& output : io.outputs) {
+        expected.emplace_back(output.bytes().begin(), output.bytes().end());
+    }
+    io.in_views.front() = TensorView::strided(io.inputs.front(), std::move(strides));
+    const auto ran = context->run(io.in_views, io.out_views);
+    ASSERT_TRUE(ran) << ran.error();
+    for (std::size_t index = 0; index < io.outputs.size(); ++index) {
+        EXPECT_TRUE(std::ranges::equal(expected[index], io.outputs[index].bytes())) << index;
+    }
 }
 
 TEST_F(EngineIo, BatchOptionIsHonouredForAFixedBatchModel) {
@@ -426,12 +482,12 @@ TEST_F(EngineIo, BatchOptionIsHonouredForAFixedBatchModel) {
 
     // Buffers big enough for two images, the second half of each output guarded:
     // does batch 2 make the NPU touch it?
-    std::vector<axera::CachedBuffer> ins;
-    std::vector<axera::CachedBuffer> outs;
+    std::vector<axera::UncachedBuffer> ins;
+    std::vector<axera::UncachedBuffer> outs;
     std::vector<TensorView> in_views;
     std::vector<TensorView> out_views;
     for (std::size_t i = 0; i < model->io().inputs.size(); ++i) {
-        auto b = axera::CachedBuffer::allocate(*sys_, 2 * model->io().inputs[i].size_bytes, "t_npu_b2");
+        auto b = axera::UncachedBuffer::allocate(*sys_, 2 * model->io().inputs[i].size_bytes, "t_npu_b2");
         ASSERT_TRUE(b) << b.error();
         std::ranges::copy(io.inputs[i].bytes(), b->bytes().begin());
         std::ranges::copy(io.inputs[i].bytes(), b->bytes().begin() + io.inputs[i].bytes().size());
@@ -439,7 +495,7 @@ TEST_F(EngineIo, BatchOptionIsHonouredForAFixedBatchModel) {
         in_views.push_back(TensorView::of(ins.back()));
     }
     for (const auto& t : model->io().outputs) {
-        auto b = axera::CachedBuffer::allocate(*sys_, 2 * t.size_bytes, "t_npu_b2");
+        auto b = axera::UncachedBuffer::allocate(*sys_, 2 * t.size_bytes, "t_npu_b2");
         ASSERT_TRUE(b) << b.error();
         std::ranges::fill(b->bytes(), std::byte{0xC3});
         outs.push_back(*b);
@@ -518,6 +574,7 @@ TEST_F(EngineIo, RepeatedLoadRunUnloadDoesNotLeak) {
 TEST_F(EngineIo, ModelTypeOfGarbageIsAnError) {
     const std::vector<std::byte> garbage(1024, std::byte{0x11});
     EXPECT_FALSE(npu_->model_type(garbage));
+    EXPECT_FALSE(npu_->model_type({}));
 }
 
 } // namespace

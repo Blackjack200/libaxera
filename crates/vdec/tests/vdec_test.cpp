@@ -460,6 +460,19 @@ protected:
 
 // --- Round trips ------------------------------------------------------------------------------
 
+TEST_F(Vdec, GroupCanUseRequestedId) {
+    constexpr std::int32_t id = 3;
+    const auto config = group_config(vdec::Payload::h264);
+    {
+        const auto group = vdec::Group::create_at(*vdec_, id, config);
+        ASSERT_TRUE(group) << group.error();
+        EXPECT_EQ(group->sdk_id(), id);
+        EXPECT_FALSE(vdec::Group::create_at(*vdec_, id, config));
+    }
+    const auto recreated = vdec::Group::create_at(*vdec_, id, config);
+    ASSERT_TRUE(recreated) << recreated.error();
+}
+
 TEST_F(Vdec, DecodesOwnH264AndMatchesTheSource) {
     const auto packets = encode(h264(), 12);
     ASSERT_EQ(packets.size(), 12U);
@@ -852,6 +865,7 @@ TEST_F(Vdec, OneShotJpegRoundTrip) {
     ASSERT_TRUE(jpeg_buf);
     const auto jpeg = venc_->encode_jpeg(src.frame, *jpeg_buf, {.qfactor = 90});
     ASSERT_TRUE(jpeg) << jpeg.error();
+    ASSERT_TRUE(jpeg->invalidate()); // cached: drop stale lines before the CPU reads the encoder's output
     const auto size = vdec::jpeg_size(jpeg->bytes());
     ASSERT_TRUE(size);
     EXPECT_EQ(*size, (vdec::Size{kW, kH}));
@@ -878,6 +892,7 @@ TEST_F(Vdec, OneShotJpegRoundTrip) {
     ASSERT_TRUE(vu_out);
     const auto vu = vdec_->decode_jpeg(*jpeg, *vu_out, vdec::JpegOutput::nv21);
     ASSERT_TRUE(vu) << vu.error();
+    ASSERT_TRUE(vu_out->invalidate());
     EXPECT_EQ(vu->format(), PixelFormat::yuv420_semiplanar_vu);
     EXPECT_GT(luma_quality(*vu, 0).psnr, 35.0);
     const auto a = frame->map_planes<axera::Caching::uncached>().value();

@@ -25,7 +25,6 @@
 #include <utility>
 #include <vector>
 
-#include <poll.h>
 
 #include <gtest/gtest.h>
 
@@ -630,6 +629,9 @@ TEST_F(Ivps, TdpOsdDrawsImagesAndMasks) {
     ASSERT_TRUE(picture && mask);
     EXPECT_FALSE(ivps::OsdBitmap::image(argb, PixelFormat::argb8888, 128, 64, {0, 0}, 255))
         << "a bitmap larger than its buffer is refused";
+    EXPECT_FALSE(ivps::OsdBitmap::image(argb, PixelFormat::argb8888, 0, 64, {0, 0}, 255));
+    EXPECT_FALSE(ivps::OsdBitmap::image(argb, PixelFormat::yuv420_semiplanar, 32, 32, {0, 0}, 255));
+    EXPECT_FALSE(ivps::OsdBitmap::mask(bits, 0, 64, {0, 0}, 255, {.color = axera::rgb(255, 255, 255)}));
     const std::array bitmaps{*picture, *mask};
     const auto ok = ivps_->tdp().draw_osd(img.frame, bitmaps);
     ASSERT_TRUE(ok) << ok.error();
@@ -925,6 +927,19 @@ ivps::GroupConfig half_size(std::uint8_t fifo = 2) {
         }},
         .pool = ivps::PoolSource::private_frames(3),
     };
+}
+
+TEST_F(Ivps, GroupCanUseRequestedId) {
+    constexpr std::int32_t id = 3;
+    const auto config = half_size();
+    {
+        const auto group = ivps::Group::create_at(*ivps_, id, config);
+        ASSERT_TRUE(group) << group.error();
+        EXPECT_EQ(group->sdk_id(), id);
+        EXPECT_FALSE(ivps::Group::create_at(*ivps_, id, config));
+    }
+    const auto recreated = ivps::Group::create_at(*ivps_, id, config);
+    ASSERT_TRUE(recreated) << recreated.error();
 }
 
 TEST_F(Ivps, GroupResizesWhatItIsSent) {
@@ -1223,20 +1238,6 @@ TEST_F(Ivps, DebugFifoAndResetKeepTheGroupUsable) {
     const auto after = pass(*group, src.frame);
     ASSERT_TRUE(after) << "frames flow after a reset";
     EXPECT_NEAR(frame_mean(*after, 10, 100, 10, 100), 40.0, kTol);
-}
-
-TEST_F(Ivps, ChannelFdBecomesReadable) {
-    const auto group = ivps::Group::create(*ivps_, half_size());
-    ASSERT_TRUE(group) << group.error();
-    const auto fd = group->channel(0)->fd();
-    ASSERT_TRUE(fd) << fd.error();
-    EXPECT_GE(*fd, 0);
-    Image src = split_nv12(kW, kH, 40, 200);
-    ASSERT_TRUE(group->send(src.frame, *Timeout::after(1s)));
-    pollfd waiter{.fd = *fd, .events = POLLIN, .revents = 0};
-    EXPECT_EQ(::poll(&waiter, 1, 1000), 1) << "a ready frame makes the fd readable";
-    EXPECT_TRUE(group->channel(0)->receive(Timeout::poll())->has_value());
-    ASSERT_TRUE(ivps_->close_all_fds());
 }
 
 /// Channel `ch` of packed 3-byte pixel (row, col) of an output frame.

@@ -84,9 +84,6 @@ public:
 
     [[nodiscard]] std::expected<DutyCycle, std::string> duty_cycle() const;
 
-    /// Close every channel fd handed out by `Channel::fd` (`AX_IVPS_CloseAllFd`).
-    [[nodiscard]] std::expected<void, std::string> close_all_fds() const;
-
 private:
     Ivps(const Sys& sys, std::shared_ptr<const void> use) noexcept : sys_{sys}, use_{std::move(use)} {}
 

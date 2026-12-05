@@ -19,7 +19,6 @@
 
 namespace {
 
-using axera::CachedBuffer;
 using axera::Caching;
 using axera::CmmBuffer;
 using axera::Sys;
@@ -99,6 +98,8 @@ TEST_F(Dma, ExtentRejectsZeroAndOversizedCounts) {
     EXPECT_FALSE(dma::Extent::of(1, dma::Extent::max_count + 1));
     ASSERT_TRUE(dma::Extent::of(8, dma::Extent::max_count, 2, 3));
     EXPECT_EQ(dma::Extent::of(8, 4, 2, 3)->bytes(), 192U);
+    EXPECT_FALSE(dma::Extent::of(UINT32_MAX, dma::Extent::max_count, dma::Extent::max_count,
+                                 dma::Extent::max_count));
 }
 
 TEST_F(Dma, BoxCopyRejectsOverlapAndOverflow) {
@@ -242,16 +243,6 @@ TEST_F(Dma, BoxCopiesMatchTheCpu) {
         EXPECT_TRUE(std::ranges::equal(dst.bytes(), expect))
             << c.width << "x" << c.rows << "x" << c.planes << "x" << c.blocks;
     }
-}
-
-TEST_F(Dma, CachedMemoryNeedsNoManualMaintenance) {
-    CachedBuffer src = buffer<Caching::cached>(1U << 16);
-    CachedBuffer dst = buffer<Caching::cached>(1U << 16, std::byte{0}); // dirty lines over dst
-    randomize(src.bytes(), 5);                                                 // dirty lines over src
-    // Pull dst into the cache so a missing invalidate would show stale zeros.
-    EXPECT_TRUE(std::ranges::all_of(dst.bytes(), [](std::byte b) { return b == std::byte{0}; }));
-    ASSERT_TRUE(dma::copy(*dma::Copy::of(dma::Region::of(src), dma::Region::of(dst))));
-    EXPECT_TRUE(std::ranges::equal(dst.bytes(), src.bytes()));
 }
 
 // --- DMADIM channel ---------------------------------------------------------------------
@@ -491,18 +482,22 @@ TEST_F(Dma, XorMatchesTheCpu) {
     }
 }
 
-TEST_F(Dma, XorOnCachedMemory) {
+TEST_F(Dma, XorOnCachedMemoryWithCallerMaintenance) {
     const auto channel = dma::XorChannel::open();
     ASSERT_TRUE(channel) << channel.error();
-    CachedBuffer a   = buffer<Caching::cached>(4096);
-    CachedBuffer b   = buffer<Caching::cached>(4096);
-    CachedBuffer out = buffer<Caching::cached>(4096, std::byte{0});
+    axera::CachedBuffer a   = buffer<Caching::cached>(4096);
+    axera::CachedBuffer b   = buffer<Caching::cached>(4096);
+    axera::CachedBuffer out = buffer<Caching::cached>(4096, std::byte{0});
     randomize(a.bytes(), 9);
     randomize(b.bytes(), 10);
-    EXPECT_EQ(out.bytes()[0], std::byte{0}); // cache it
+    // As with the SDK: flush what the CPU wrote, invalidate what the engine wrote.
+    ASSERT_TRUE(a.flush());
+    ASSERT_TRUE(b.flush());
+    ASSERT_TRUE(out.flush());
     const std::array sources{dma::Region::of(a), dma::Region::of(b)};
     const std::array xors{*dma::Xor::of(dma::Region::of(out), sources)};
     finish(channel->submit(xors));
+    ASSERT_TRUE(out.invalidate());
     for (std::size_t i = 0; i < 4096; ++i) {
         ASSERT_EQ(out.bytes()[i], a.bytes()[i] ^ b.bytes()[i]) << i;
     }

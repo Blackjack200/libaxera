@@ -99,7 +99,11 @@ std::optional<Firmware> Firmware::of(std::vector<FirmwareSegment> segments) {
     }
     std::array<bool, 5> seen{};
     for (const FirmwareSegment& s : segments) {
-        auto& slot = seen.at(std::to_underlying(s.region));
+        const auto index = std::to_underlying(s.region);
+        if (index >= seen.size() || s.file.empty()) {
+            return std::nullopt;
+        }
+        auto& slot = seen[index];
         if (slot) {
             return std::nullopt;
         }

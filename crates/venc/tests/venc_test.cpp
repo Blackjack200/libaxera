@@ -27,7 +27,6 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-#include <poll.h>
 
 namespace {
 
@@ -269,6 +268,18 @@ protected:
 };
 
 // --- Streams ---------------------------------------------------------------------------
+
+TEST_F(Venc, VideoChannelCanUseRequestedId) {
+    constexpr std::int32_t id = 3;
+    {
+        const auto channel = venc::VideoChannel::create_at(*venc_, id, h264(cbr(2000)));
+        ASSERT_TRUE(channel) << channel.error();
+        EXPECT_EQ(channel->sdk_id(), id);
+        EXPECT_FALSE(venc::VideoChannel::create_at(*venc_, id, h264(cbr(2000))));
+    }
+    const auto recreated = venc::VideoChannel::create_at(*venc_, id, h264(cbr(2000)));
+    ASSERT_TRUE(recreated) << recreated.error();
+}
 
 TEST_F(Venc, H264StreamIsAnnexBWithParameterSetsAtEachIdr) {
     const auto chn = venc::VideoChannel::create(*venc_, h264(cbr(2000, 10)));
@@ -1050,23 +1061,6 @@ TEST_F(Venc, SentFramesStayAliveUntilEncoded) {
     }
 }
 
-TEST_F(Venc, FdBecomesReadableWithAPacket) {
-    const auto chn = venc::VideoChannel::create(*venc_, h264(cbr(2000)));
-    ASSERT_TRUE(chn) << chn.error();
-    auto encoding = chn->start();
-    ASSERT_TRUE(encoding);
-    const auto fd = chn->fd();
-    ASSERT_TRUE(fd) << fd.error();
-    pollfd p{.fd = *fd, .events = POLLIN, .revents = 0};
-    EXPECT_EQ(::poll(&p, 1, 50), 0) << "readable before any frame";
-    const Image img = nv12(Pattern::gradient, 0);
-    ASSERT_TRUE(encoding->send(img.frame, *Timeout::after(1s)));
-    p.revents = 0;
-    EXPECT_EQ(::poll(&p, 1, 2000), 1);
-    EXPECT_NE(p.revents & POLLIN, 0);
-    EXPECT_TRUE(chn->receive(Timeout::poll()).value().has_value());
-}
-
 TEST_F(Venc, ResetDropsQueuedWork) {
     const auto chn = venc::VideoChannel::create(*venc_, h264(cbr(2000)));
     ASSERT_TRUE(chn) << chn.error();
@@ -1152,6 +1146,13 @@ TEST_F(Venc, SelectGroupReportsChannelsWithPackets) {
 }
 
 // --- JPEG --------------------------------------------------------------------------------------
+
+TEST_F(Venc, JpegChannelCanUseRequestedId) {
+    const auto channel = venc::JpegChannel::create_at(
+        *venc_, 4, {.mode = venc::JpegMode::still(), .settings = settings()});
+    ASSERT_TRUE(channel) << channel.error();
+    EXPECT_EQ(channel->sdk_id(), 4);
+}
 
 TEST_F(Venc, JpegChannelEncodesStills) {
     const auto chn = venc::JpegChannel::create(*venc_, {.mode = venc::JpegMode::still(), .settings = settings()});
@@ -1245,6 +1246,7 @@ TEST_F(Venc, OneShotJpegWithThumbnail) {
     ASSERT_TRUE(out) << out.error();
     const auto plain = venc_->encode_jpeg(img.frame, *out, {.qfactor = 80});
     ASSERT_TRUE(plain) << plain.error();
+    ASSERT_TRUE(plain->invalidate()); // cached: drop stale lines before the CPU reads the encoder's output
     EXPECT_TRUE(is_jpeg(plain->bytes()));
     EXPECT_EQ(plain->phys(), out->phys());
     const std::vector<std::byte> plain_copy(plain->bytes().begin(), plain->bytes().end());
@@ -1255,6 +1257,7 @@ TEST_F(Venc, OneShotJpegWithThumbnail) {
 
     const auto with = venc_->encode_jpeg(img.frame, *out, {.qfactor = 80}, venc::Size{160, 120});
     ASSERT_TRUE(with) << with.error();
+    ASSERT_TRUE(with->invalidate());
     EXPECT_TRUE(is_jpeg(with->bytes()));
     EXPECT_GT(with->size(), plain_copy.size());
     const std::vector<std::byte> jpeg(with->bytes().begin(), with->bytes().end()); // ordinary memory
@@ -1269,6 +1272,7 @@ TEST_F(Venc, OneShotJpegWithThumbnail) {
     meta.crop           = axera::Rect{0, 0, 320, 240};
     const auto cropped  = venc_->encode_jpeg(img.frame.with_meta(meta), *out, {.qfactor = 80});
     ASSERT_TRUE(cropped) << cropped.error();
+    ASSERT_TRUE(cropped->invalidate());
     EXPECT_TRUE(is_jpeg(cropped->bytes()));
     EXPECT_LT(cropped->size(), plain_copy.size());
 

@@ -130,8 +130,11 @@ std::expected<std::string, std::string> run(std::span<const std::string_view> ar
         }
         paint_ms.add(paint_clock.elapsed_ms());
 
-        // The channel flushes the cached staging buffer before the transfer.
+        // Write the painted lines back before the engine reads them.
         const ai::Stopwatch dma_clock;
+        if (auto ok = staging->flush(); !ok) {
+            return std::unexpected(ok.error());
+        }
         const auto job = channel->submit(std::span<const dma::BoxCopy>{*copies});
         if (!job) {
             return std::unexpected(job.error());

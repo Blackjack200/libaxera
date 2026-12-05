@@ -405,22 +405,9 @@ std::expected<Frame, std::string> Vdec::decode_jpeg_into(
 template <Caching C, Caching D>
 std::expected<Frame, std::string> Vdec::decode_jpeg(
     const CmmBuffer<C>& jpeg, const CmmBuffer<D>& out, JpegOutput format) const {
-    if constexpr (C == Caching::cached) {
-        if (auto ok = jpeg.flush(); !ok) {
-            return std::unexpected(std::move(ok).error());
-        }
-    }
     CmmBuffer<D> target = out;
-    auto frame = decode_jpeg_into(jpeg.phys(), jpeg.bytes(), target.phys(), target.bytes(), format,
-                                  std::make_shared<const CmmBuffer<D>>(out));
-    if constexpr (D == Caching::cached) {
-        if (frame) {
-            if (auto ok = out.invalidate(); !ok) {
-                return std::unexpected(std::move(ok).error());
-            }
-        }
-    }
-    return frame;
+    return decode_jpeg_into(jpeg.phys(), jpeg.bytes(), target.phys(), target.bytes(), format,
+                            std::make_shared<const CmmBuffer<D>>(out));
 }
 
 template std::expected<Frame, std::string> Vdec::decode_jpeg(
@@ -482,6 +469,15 @@ struct Decoding::State {
 };
 
 std::expected<Group, std::string> Group::create(const Vdec& vdec, const GroupConfig& config) {
+    return create_impl(vdec, std::nullopt, config);
+}
+
+std::expected<Group, std::string> Group::create_at(const Vdec& vdec, std::int32_t id, const GroupConfig& config) {
+    return create_impl(vdec, id, config);
+}
+
+std::expected<Group, std::string>
+    Group::create_impl(const Vdec& vdec, std::optional<std::int32_t> requested_id, const GroupConfig& config) {
     std::optional<bool> private_pools;
     for (const auto& o : config.outputs) {
         if (!o) {
@@ -506,8 +502,9 @@ std::expected<Group, std::string> Group::create(const Vdec& vdec, const GroupCon
     attr.bSdkAutoFramePool = ax_bool(*private_pools);
     attr.u32RefNum         = config.reference_frames.value_or(0);
 
-    AX_VDEC_GRP id = -1;
-    if (auto ok = check_status("AX_VDEC_CreateGrpEx", AX_VDEC_CreateGrpEx(&id, &attr)); !ok) {
+    AX_VDEC_GRP id = requested_id.value_or(-1);
+    const AX_S32 status = requested_id ? AX_VDEC_CreateGrp(id, &attr) : AX_VDEC_CreateGrpEx(&id, &attr);
+    if (auto ok = check_status(requested_id ? "AX_VDEC_CreateGrp" : "AX_VDEC_CreateGrpEx", status); !ok) {
         return std::unexpected(std::move(ok).error());
     }
     // From here on the state's destructor undoes what was done.

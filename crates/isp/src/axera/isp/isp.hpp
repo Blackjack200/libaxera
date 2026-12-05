@@ -126,6 +126,47 @@ struct AwbCallbacks {
     std::move_only_function<void(PipeId)> exit;
 };
 
+struct LscGridCell {
+    std::array<std::uint32_t, 4> sum{};
+    std::array<std::uint16_t, 4> count{};
+};
+
+struct LscStatistics {
+    bool valid = false;
+    std::uint32_t rows = 0;
+    std::uint32_t columns = 0;
+    std::uint8_t channels = 0;
+    std::array<LscGridCell, 64U * 48U> grids{};
+};
+
+struct LscInput {
+    std::array<std::uint32_t, 4> total_gain{};
+    std::uint32_t lux = 0;
+    std::uint32_t color_temperature = 0;
+    std::uint32_t saturation = 0;
+    std::uint32_t sequence = 0;
+    std::uint64_t timestamp = 0;
+    LscStatistics statistics;
+};
+
+struct LscTable {
+    static constexpr std::size_t rows = 52;
+    static constexpr std::size_t columns = 98;
+    std::uint8_t mesh_rows = 0;
+    std::uint8_t mesh_columns = 0;
+    std::array<std::uint32_t, rows * columns> rr{};
+    std::array<std::uint32_t, rows * columns> gr{};
+    std::array<std::uint32_t, rows * columns> gb{};
+    std::array<std::uint32_t, rows * columns> bb{};
+};
+
+struct LscCallbacks {
+    std::move_only_function<std::expected<void, std::string>(PipeId, LscTable&)> init;
+    std::move_only_function<std::expected<void, std::string>(
+        PipeId, const LscInput&, bool& update, LscTable&)> run;
+    std::move_only_function<void(PipeId)> exit;
+};
+
 /// Which AE runs on a pipe.
 class AeAlgorithm {
 public:
@@ -165,10 +206,24 @@ private:
     std::shared_ptr<AwbCallbacks> user_;
 };
 
+class LscAlgorithm {
+public:
+    [[nodiscard]] static LscAlgorithm none() { return LscAlgorithm{nullptr}; }
+    [[nodiscard]] static LscAlgorithm user(LscCallbacks callbacks) {
+        return LscAlgorithm{std::make_shared<LscCallbacks>(std::move(callbacks))};
+    }
+
+private:
+    friend class IspPipe;
+    explicit LscAlgorithm(std::shared_ptr<LscCallbacks> user) noexcept : user_{std::move(user)} {}
+    std::shared_ptr<LscCallbacks> user_;
+};
+
 /// Everything `IspPipe::create` does between Create and Open.
 struct IspSetup {
     AeAlgorithm ae   = AeAlgorithm::none();
     AwbAlgorithm awb = AwbAlgorithm::none();
+    LscAlgorithm lsc = LscAlgorithm::none();
     /// Tuning file for `AX_ISP_LoadBinParams`; absent: the sensor driver's
     /// defaults.
     std::optional<std::string> tuning_file = std::nullopt;

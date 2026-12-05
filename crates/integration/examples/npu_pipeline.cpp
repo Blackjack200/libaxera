@@ -157,6 +157,9 @@ std::expected<std::string, std::string> run(std::span<const std::string_view> ar
     }
     report += std::format("  NPU run     mean {:.2f} ms  max {:.2f} ms\n", npu_ms.mean(), npu_ms.max());
     for (std::size_t o = 0; o < outputs.size(); ++o) {
+        if (auto ok = outputs[o].invalidate(); !ok) { // before the CPU reads the NPU's result
+            return std::unexpected(ok.error());
+        }
         const auto values = ai::elements(model->io().outputs[o], std::as_const(outputs[o]).bytes());
         if (!values) {
             report += std::format("  output {}: {}\n", o, values.error());

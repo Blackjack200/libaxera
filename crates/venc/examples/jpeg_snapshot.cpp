@@ -103,6 +103,9 @@ std::expected<std::string, std::string> run(std::string_view dir) {
     if (!jpeg) {
         return std::unexpected(jpeg.error());
     }
+    if (auto ok = jpeg->invalidate(); !ok) { // before the CPU reads the encoder's output
+        return std::unexpected(ok.error());
+    }
     if (auto ok = write_file(std::format("{}/snapshot.jpg", dir), jpeg->bytes()); !ok) {
         return std::unexpected(ok.error());
     }

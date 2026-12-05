@@ -56,62 +56,6 @@ static_assert(Xor::max_sources == std::extent_v<decltype(AX_DMAXOR_DESC_XOR_T::u
 
 // --- Regions ---------------------------------------------------------------------------
 
-/// Cache maintenance around a transfer; nothing to do for uncached memory.
-struct RegionCache {
-    [[nodiscard]] static std::expected<void, std::string> flush(const Region& region) {
-        if (const auto* cached = std::get_if<CachedBuffer>(&region.memory_)) {
-            return cached->flush();
-        }
-        return {};
-    }
-
-    [[nodiscard]] static std::expected<void, std::string> invalidate(const Region& region) {
-        if (const auto* cached = std::get_if<CachedBuffer>(&region.memory_)) {
-            return cached->invalidate();
-        }
-        return {};
-    }
-};
-
-namespace {
-
-[[nodiscard]] std::expected<void, std::string> flush_all(std::span<const Region> regions) {
-    for (const Region& region : regions) {
-        if (auto ok = RegionCache::flush(region); !ok) {
-            return ok;
-        }
-    }
-    return {};
-}
-
-[[nodiscard]] std::expected<void, std::string> invalidate_all(std::span<const Region> regions) {
-    for (const Region& region : regions) {
-        if (auto ok = RegionCache::invalidate(region); !ok) {
-            return ok;
-        }
-    }
-    return {};
-}
-
-/// Run a blocking SDK transfer reading `reads` and writing `writes`, with the
-/// cache maintenance of both.
-template <typename Transfer>
-[[nodiscard]] std::expected<void, std::string>
-    blocking(std::span<const Region> reads, std::span<const Region> writes, Transfer&& transfer) {
-    if (auto ok = flush_all(reads); !ok) {
-        return ok;
-    }
-    if (auto ok = flush_all(writes); !ok) {
-        return ok;
-    }
-    if (auto ok = std::forward<Transfer>(transfer)(); !ok) {
-        return ok;
-    }
-    return invalidate_all(writes);
-}
-
-} // namespace
-
 PhysAddr Region::phys() const noexcept {
     return std::visit([](const auto& buffer) { return buffer.phys(); }, memory_);
 }
@@ -224,39 +168,25 @@ namespace {
 // --- Blocking transfers -----------------------------------------------------------------
 
 std::expected<void, std::string> copy(const Copy& copy) {
-    const std::array reads{copy.source()};
-    const std::array writes{copy.destination()};
-    return blocking(reads, writes, [&] {
-        return check_status("AX_DMA_MemCopy", AX_DMA_MemCopy(bus(copy.destination().phys()),
-                                                             bus(copy.source().phys()), copy.source().size()));
-    });
+    return check_status("AX_DMA_MemCopy", AX_DMA_MemCopy(bus(copy.destination().phys()), bus(copy.source().phys()),
+                                                         copy.source().size()));
 }
 
 std::expected<void, std::string> copy(const BoxCopy& box) {
-    const std::array reads{box.source()};
-    const std::array writes{box.destination()};
-    return blocking(reads, writes, [&] {
-        if (box.dimensions() == 0) {
-            const AX_DMADIM_DESC_T run = to_sdk_run(box);
-            return check_status("AX_DMA_MemCopy", AX_DMA_MemCopy(run.u64PhyDst, run.u64PhySrc, run.u32Size));
-        }
-        return check_status("AX_DMA_MemCopyXD", AX_DMA_MemCopyXD(to_sdk_xd(box), box_mode(box.dimensions())));
-    });
+    if (box.dimensions() == 0) {
+        const AX_DMADIM_DESC_T run = to_sdk_run(box);
+        return check_status("AX_DMA_MemCopy", AX_DMA_MemCopy(run.u64PhyDst, run.u64PhySrc, run.u32Size));
+    }
+    return check_status("AX_DMA_MemCopyXD", AX_DMA_MemCopyXD(to_sdk_xd(box), box_mode(box.dimensions())));
 }
 
 std::expected<void, std::string> fill(const Region& destination, std::uint8_t value) {
-    const std::array writes{destination};
-    return blocking({}, writes, [&] {
-        return check_status("AX_DMA_MemSet", AX_DMA_MemSet(bus(destination.phys()), value, destination.size()));
-    });
+    return check_status("AX_DMA_MemSet", AX_DMA_MemSet(bus(destination.phys()), value, destination.size()));
 }
 
 std::expected<std::uint32_t, std::string> checksum(const Region& region) {
-    const std::array reads{region};
     AX_U32 sum = 0;
-    return blocking(reads, {}, [&] {
-               return check_status("AX_DMA_CheckSum", AX_DMA_CheckSum(&sum, bus(region.phys()), region.size()));
-           })
+    return check_status("AX_DMA_CheckSum", AX_DMA_CheckSum(&sum, bus(region.phys()), region.size()))
         .transform([&] { return std::uint32_t{sum}; });
 }
 
@@ -272,7 +202,6 @@ struct JobState {
     bool finished = false;
     std::optional<std::string> error = std::nullopt;
     std::vector<Region> touched;  // alive until finished
-    std::vector<Region> written;  // invalidated when finished
 };
 
 using Descriptors = std::variant<std::vector<AX_DMADIM_DESC_T>, std::vector<AX_DMADIM_DESC_XD_T>,
@@ -334,12 +263,8 @@ using detail::Submission;
 
 /// With the channel lock held: the job has nothing left to wait for.
 void settle(JobState& job) {
-    if (auto ok = invalidate_all(job.written); !ok && !job.error) {
-        job.error = std::move(ok).error();
-    }
     job.finished = true;
     job.touched.clear();
-    job.written.clear();
 }
 
 /// Completion of one SDK message, on the SDK's callback thread. The status
@@ -410,20 +335,14 @@ struct Batch {
     AX_DMADIM_ENDIAN_E endian = AX_DMADIM_ENDIAN_DEF;
 };
 
-/// Hand `batches` to the engine as one job touching `touched` and writing
-/// `written`.
+/// Hand `batches` to the engine as one job touching `touched`.
 [[nodiscard]] std::expected<std::shared_ptr<JobState>, std::string> start(
-    const std::shared_ptr<ChannelCore>& core, std::vector<Batch> batches, std::vector<Region> touched,
-    std::vector<Region> written) {
+    const std::shared_ptr<ChannelCore>& core, std::vector<Batch> batches, std::vector<Region> touched) {
     if (batches.empty()) {
         return std::unexpected(std::string{"empty DMA batch"});
     }
-    if (auto ok = flush_all(touched); !ok) {
-        return std::unexpected(std::move(ok).error());
-    }
     auto job     = std::make_shared<JobState>();
     job->touched = std::move(touched);
-    job->written = std::move(written);
 
     std::optional<std::string> failure;
     for (Batch& batch : batches) {
@@ -503,7 +422,6 @@ std::expected<Job, std::string> DimChannel::submit(std::span<const Copy> copies,
     const std::uint32_t word = swap_word(swap);
     std::vector<AX_DMADIM_DESC_T> descriptors;
     std::vector<Region> touched;
-    std::vector<Region> written;
     for (const Copy& c : copies) {
         if (c.source().size() % word != 0) {
             return std::unexpected(std::format("{}-byte copy cannot be swapped in {}-byte words", c.source().size(), word));
@@ -511,13 +429,12 @@ std::expected<Job, std::string> DimChannel::submit(std::span<const Copy> copies,
         descriptors.push_back(to_sdk(c));
         touched.push_back(c.source());
         touched.push_back(c.destination());
-        written.push_back(c.destination());
     }
     std::vector<Batch> batches;
     if (!descriptors.empty()) {
         batches.push_back(Batch{std::move(descriptors), AX_DMADIM_1D, to_sdk(swap)});
     }
-    return start(core_, std::move(batches), std::move(touched), std::move(written))
+    return start(core_, std::move(batches), std::move(touched))
         .transform([this](std::shared_ptr<JobState> job) { return Job{core_, std::move(job)}; });
 }
 
@@ -526,7 +443,6 @@ std::expected<Job, std::string> DimChannel::submit(std::span<const BoxCopy> boxe
     std::vector<AX_DMADIM_DESC_T> runs;
     std::array<std::vector<AX_DMADIM_DESC_XD_T>, 3> by_dimensions; // 2-D, 3-D, 4-D
     std::vector<Region> touched;
-    std::vector<Region> written;
     for (const BoxCopy& box : boxes) {
         if (box.extent().width() % word != 0) {
             return std::unexpected(
@@ -539,7 +455,6 @@ std::expected<Job, std::string> DimChannel::submit(std::span<const BoxCopy> boxe
         }
         touched.push_back(box.source());
         touched.push_back(box.destination());
-        written.push_back(box.destination());
     }
     std::vector<Batch> batches;
     if (!runs.empty()) {
@@ -552,24 +467,23 @@ std::expected<Job, std::string> DimChannel::submit(std::span<const BoxCopy> boxe
         }
         ++dimensions;
     }
-    return start(core_, std::move(batches), std::move(touched), std::move(written))
+    return start(core_, std::move(batches), std::move(touched))
         .transform([this](std::shared_ptr<JobState> job) { return Job{core_, std::move(job)}; });
 }
 
 std::expected<Job, std::string> DimChannel::submit(std::span<const Fill64> fills) const {
     std::vector<AX_DMADIM_DESC_T> descriptors;
-    std::vector<Region> written;
+    std::vector<Region> touched;
     for (const Fill64& f : fills) {
         // MEMORY_INIT takes the pattern in the source address field.
         descriptors.push_back({f.pattern, bus(f.destination.phys()), f.destination.size()});
-        written.push_back(f.destination);
+        touched.push_back(f.destination);
     }
     std::vector<Batch> batches;
     if (!descriptors.empty()) {
         batches.push_back(Batch{std::move(descriptors), AX_DMADIM_MEMORY_INIT});
     }
-    std::vector<Region> touched = written;
-    return start(core_, std::move(batches), std::move(touched), std::move(written))
+    return start(core_, std::move(batches), std::move(touched))
         .transform([this](std::shared_ptr<JobState> job) { return Job{core_, std::move(job)}; });
 }
 
@@ -585,24 +499,22 @@ std::expected<XorChannel, std::string> XorChannel::open() {
 
 std::expected<Job, std::string> XorChannel::submit(std::span<const Fill32> fills) const {
     std::vector<AX_DMAXOR_DESC_MEM_T> descriptors;
-    std::vector<Region> written;
+    std::vector<Region> touched;
     for (const Fill32& f : fills) {
         descriptors.push_back({f.pattern, f.destination.size(), bus(f.destination.phys())});
-        written.push_back(f.destination);
+        touched.push_back(f.destination);
     }
     std::vector<Batch> batches;
     if (!descriptors.empty()) {
         batches.push_back(Batch{std::move(descriptors), AX_DMAXOR_MEMORY_INIT});
     }
-    std::vector<Region> touched = written;
-    return start(core_, std::move(batches), std::move(touched), std::move(written))
+    return start(core_, std::move(batches), std::move(touched))
         .transform([this](std::shared_ptr<JobState> job) { return Job{core_, std::move(job)}; });
 }
 
 std::expected<Job, std::string> XorChannel::submit(std::span<const Xor> xors) const {
     std::vector<AX_DMAXOR_DESC_XOR_T> descriptors;
     std::vector<Region> touched;
-    std::vector<Region> written;
     for (const Xor& x : xors) {
         AX_DMAXOR_DESC_XOR_T desc{};
         const std::span sources{desc.u64PhySrcBuf};
@@ -616,13 +528,12 @@ std::expected<Job, std::string> XorChannel::submit(std::span<const Xor> xors) co
         desc.u8SrcCnt  = static_cast<AX_U8>(x.sources().size()); // <= Xor::max_sources
         descriptors.push_back(desc);
         touched.push_back(x.destination());
-        written.push_back(x.destination());
     }
     std::vector<Batch> batches;
     if (!descriptors.empty()) {
         batches.push_back(Batch{std::move(descriptors), AX_DMAXOR_XOR_WB});
     }
-    return start(core_, std::move(batches), std::move(touched), std::move(written))
+    return start(core_, std::move(batches), std::move(touched))
         .transform([this](std::shared_ptr<JobState> job) { return Job{core_, std::move(job)}; });
 }
 

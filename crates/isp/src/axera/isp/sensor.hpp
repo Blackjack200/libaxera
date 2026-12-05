@@ -206,6 +206,8 @@ public:
     [[nodiscard]] std::expected<void, std::string> set_function_mask(FunctionMask mask) const;
     [[nodiscard]] std::expected<FunctionMask, std::string> function_mask() const;
 
+    [[nodiscard]] std::expected<void, std::string> reset(std::uint32_t reset_gpio) const;
+
     /// Flush register writes queued for the sensor (`AX_ISP_FflushSensor`).
     [[nodiscard]] std::expected<void, std::string> flush() const;
 

@@ -69,37 +69,32 @@ struct IoInfo {
 };
 
 /// A tensor's memory for one run: a view of a CMM buffer, borrowed for the
-/// duration of the (synchronous) run. The run keeps cached buffers coherent:
-/// it flushes cached inputs and outputs before and invalidates cached outputs
-/// after, so CPU writes to an output buffer between runs cannot land on top
-/// of the NPU's result.
+/// duration of the (synchronous) run. Cache maintenance of cached buffers is
+/// the caller's, as with the SDK.
 class TensorView {
 public:
     template <Caching C>
     [[nodiscard]] static TensorView of(CmmBuffer<C>& buffer) noexcept {
-        return TensorView{buffer.phys(), buffer.bytes(), C};
+        return TensorView{buffer.phys(), buffer.bytes()};
     }
 
     /// As `of`, with byte strides per dimension (one per shape dimension).
     template <Caching C>
     [[nodiscard]] static TensorView strided(CmmBuffer<C>& buffer, std::vector<std::int32_t> strides) {
-        TensorView view{buffer.phys(), buffer.bytes(), C};
+        TensorView view{buffer.phys(), buffer.bytes()};
         view.strides_ = std::move(strides);
         return view;
     }
 
     [[nodiscard]] PhysAddr phys() const noexcept { return phys_; }
     [[nodiscard]] std::span<std::byte> bytes() const noexcept { return bytes_; }
-    [[nodiscard]] Caching caching() const noexcept { return caching_; }
     [[nodiscard]] const std::optional<std::vector<std::int32_t>>& strides() const noexcept { return strides_; }
 
 private:
-    TensorView(PhysAddr phys, std::span<std::byte> bytes, Caching caching) noexcept
-        : phys_{phys}, bytes_{bytes}, caching_{caching} {}
+    TensorView(PhysAddr phys, std::span<std::byte> bytes) noexcept : phys_{phys}, bytes_{bytes} {}
 
     PhysAddr phys_;
     std::span<std::byte> bytes_;
-    Caching caching_;
     std::optional<std::vector<std::int32_t>> strides_;
 };
 

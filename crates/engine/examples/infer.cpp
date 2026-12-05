@@ -1,6 +1,7 @@
 // Run a compiled model repeatedly and report latency: one CMM buffer per
 // tensor (cached, so the CPU fills inputs and reads outputs at full speed;
-// the run itself flushes and invalidates), a deterministic input pattern, and
+// inputs are flushed before the runs and outputs invalidated after, as in the
+// SDK samples), a deterministic input pattern, and
 // a checksum of every output so runs can be compared.
 //
 //   infer [model.axmodel] [iterations]
@@ -94,6 +95,9 @@ std::expected<std::string, std::string> run(const std::string& path, int iterati
     for (auto& buffer : *inputs) {
         std::uint8_t v = 0;
         std::ranges::generate(buffer.bytes(), [&v] { return std::byte{v++}; });
+        if (auto ok = buffer.flush(); !ok) {
+            return std::unexpected(ok.error());
+        }
     }
     std::vector<axera::TensorView> in_views;
     std::vector<axera::TensorView> out_views;
@@ -118,6 +122,11 @@ std::expected<std::string, std::string> run(const std::string& path, int iterati
         ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
     }
     std::ranges::sort(ms);
+    for (const auto& buffer : *outputs) {
+        if (auto ok = buffer.invalidate(); !ok) {
+            return std::unexpected(ok.error());
+        }
+    }
 
     std::string report = std::format("{}: {} runs, min {:.3f} ms, median {:.3f} ms, max {:.3f} ms\n", path,
                                      iterations, ms.front(), ms[ms.size() / 2], ms.back());

@@ -9,10 +9,9 @@
 //   - channels (`DimChannel`, `XorChannel`) that queue batches of transfers
 //     and hand back a `Job` to wait on.
 //
-// Every transfer keeps the memory it touches alive until it has finished, and
-// does the cache maintenance of cached memory itself (flush before, invalidate
-// the destinations after), so a finished transfer's result is visible to the
-// CPU without further calls.
+// Every transfer keeps the memory it touches alive until it has finished.
+// Cache maintenance of cached memory is the caller's, as with the SDK: flush
+// before a transfer, invalidate the destinations after.
 
 #include <axera/sys/cmm.hpp>
 #include <axera/sys/sys.hpp>
@@ -50,8 +49,6 @@ public:
     [[nodiscard]] std::optional<Region> slice(std::size_t offset, std::size_t length) const;
 
 private:
-    friend struct RegionCache;
-
     using Memory = std::variant<UncachedBuffer, CachedBuffer>;
 
     explicit Region(Memory memory) noexcept : memory_{std::move(memory)} {}
@@ -94,13 +91,19 @@ public:
     /// Each count is at most this (the SDK's `AX_U16` tile counts).
     static constexpr std::uint32_t max_count = 0xFFFF;
 
-    /// `nullopt` if anything is zero or a count exceeds `max_count`.
+    /// `nullopt` if anything is zero, a count exceeds `max_count`, or byte size overflows.
     [[nodiscard]] static constexpr std::optional<Extent> of(
         std::uint32_t width, std::uint32_t rows, std::uint32_t planes = 1, std::uint32_t blocks = 1) noexcept {
         if (width == 0 || rows == 0 || planes == 0 || blocks == 0 || rows > max_count || planes > max_count
             || blocks > max_count) {
             return std::nullopt;
         }
+        std::uint64_t bytes = width;
+        if (bytes > UINT64_MAX / rows) return std::nullopt;
+        bytes *= rows;
+        if (bytes > UINT64_MAX / planes) return std::nullopt;
+        bytes *= planes;
+        if (bytes > UINT64_MAX / blocks) return std::nullopt;
         return Extent{width, rows, planes, blocks};
     }
 

@@ -54,7 +54,8 @@ constexpr std::uint32_t vector_bytes = 64;
 [[nodiscard]] AX_MEM_INFO_T mem(const Plane& p) noexcept {
     // The library addresses operands physically; it never touches the
     // virtual field (planes of frames have no CPU mapping to put there).
-    return {std::to_underlying(p.phys()), 0, p.stride() * p.rows()};
+    const std::uint64_t extent = std::uint64_t{p.stride()} * (p.rows() - 1) + p.row_bytes();
+    return {std::to_underlying(p.phys()), 0, static_cast<AX_U32>(extent)};
 }
 
 [[nodiscard]] AX_U64 phys(const Plane& p) noexcept { return std::to_underlying(p.phys()); }
@@ -80,6 +81,11 @@ template <Caching C>
 
 [[nodiscard]] bool plain_8bit(const Frame& frame) noexcept {
     return frame.meta().compression.mode() == Compression::Mode::none;
+}
+
+[[nodiscard]] bool fits_frame_plane(const FramePlane& plane, std::uint32_t row_bytes, std::uint32_t rows) noexcept {
+    return row_bytes > 0 && rows > 0 && plane.stride >= row_bytes &&
+           std::uint64_t{plane.stride} * (rows - 1) + row_bytes <= plane.bytes;
 }
 
 ModuleRegistry& cv_registry(CoreId id) noexcept {
@@ -108,6 +114,9 @@ std::optional<Plane> Plane::of(const Frame& gray) {
         return std::nullopt;
     }
     const FramePlane& p = gray.planes()[0];
+    if (!fits_frame_plane(p, gray.width(), gray.height())) {
+        return std::nullopt;
+    }
     return Plane{p.phys, gray.width(), gray.height(), p.stride, std::make_shared<const Frame>(gray)};
 }
 
@@ -117,7 +126,7 @@ std::optional<Nv12> Nv12::in(const CmmBuffer<C>& buffer, std::uint32_t width, st
         return std::nullopt;
     }
     const std::uint64_t luma_bytes = std::uint64_t{stride} * height;
-    if (luma_bytes + std::uint64_t{stride} * (height / 2 - 1) + width > buffer.size()) {
+    if (luma_bytes > buffer.size() || std::uint64_t{stride} * (height / 2 - 1) + width > buffer.size() - luma_bytes) {
         return std::nullopt;
     }
     auto owner = keep(buffer);
@@ -133,7 +142,8 @@ std::optional<Nv12> Nv12::of(const Frame& frame) {
     const FramePlane& uv = frame.planes()[1];
     const std::uint32_t w = frame.width();
     const std::uint32_t h = frame.height();
-    if (((w | h) & 1U) != 0 || y.stride != uv.stride) {
+    if (((w | h) & 1U) != 0 || y.stride != uv.stride || !fits_frame_plane(y, w, h) ||
+        !fits_frame_plane(uv, w, h / 2)) {
         return std::nullopt;
     }
     auto owner = std::make_shared<const Frame>(frame);

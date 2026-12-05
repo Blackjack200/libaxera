@@ -4,6 +4,7 @@
 #include <axera/frame/frame.hpp>
 #include <axera/sys/cmm.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -116,8 +117,25 @@ public:
         const CmmBuffer<C>& pixels, PixelFormat format, std::uint32_t width, std::uint32_t height,
         Point at, std::uint16_t alpha) noexcept {
         const auto planes = planes_of(format);
-        if (!planes || planes->size() != 1 ||
-            std::uint64_t{width} * height * (*planes)[0].bits_per_pixel / 8U > pixels.size()) {
+        if (width == 0 || height == 0 || !planes || planes->size() != 1) {
+            return std::nullopt;
+        }
+        const auto bits_per_pixel = (*planes)[0].bits_per_pixel;
+        constexpr std::array rgb_formats{
+            PixelFormat::rgb565,   PixelFormat::rgb888,    PixelFormat::bgr888,    PixelFormat::bgr565,
+            PixelFormat::argb4444, PixelFormat::argb1555,  PixelFormat::argb8888,  PixelFormat::argb8565,
+            PixelFormat::rgba8888, PixelFormat::rgba5551,  PixelFormat::rgba4444,  PixelFormat::rgba5658,
+            PixelFormat::abgr4444, PixelFormat::abgr1555,  PixelFormat::abgr8888,  PixelFormat::abgr8565,
+            PixelFormat::bgra8888, PixelFormat::bgra5551,  PixelFormat::bgra4444,  PixelFormat::bgra5658,
+        };
+        if (std::find(rgb_formats.begin(), rgb_formats.end(), format) == rgb_formats.end()) {
+            return std::nullopt;
+        }
+        if (bits_per_pixel % 8U != 0) {
+            return std::nullopt;
+        }
+        const std::uint64_t pixels_needed = std::uint64_t{width} * height;
+        if (pixels_needed > pixels.size() / (bits_per_pixel / 8U)) {
             return std::nullopt;
         }
         return OsdBitmap{pixels.phys(), pixels.bytes(), format, width, height, at, alpha, std::nullopt};
@@ -128,7 +146,12 @@ public:
     [[nodiscard]] static std::optional<OsdBitmap> mask(
         const CmmBuffer<C>& bits, std::uint32_t width, std::uint32_t height, Point at, std::uint16_t alpha,
         const BitmapColors& colors) noexcept {
-        if ((std::uint64_t{width} * height + 7U) / 8U > bits.size()) {
+        if (width == 0 || height == 0) {
+            return std::nullopt;
+        }
+        const std::uint64_t pixel_count = std::uint64_t{width} * height;
+        const std::uint64_t bytes_needed = pixel_count / 8U + (pixel_count % 8U != 0);
+        if (bytes_needed > bits.size()) {
             return std::nullopt;
         }
         return OsdBitmap{bits.phys(), bits.bytes(), PixelFormat::bitmap, width, height, at, alpha, colors};

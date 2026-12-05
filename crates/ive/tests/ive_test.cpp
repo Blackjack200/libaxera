@@ -99,6 +99,13 @@ TEST_F(Ive, DmaCopiesExactly) {
     EXPECT_TRUE(std::ranges::equal(std::as_const(*src).bytes(), std::as_const(*dst).bytes()));
 }
 
+TEST_F(Ive, DataRejectsEmptyDimensions) {
+    const auto buffer = axera::UncachedBuffer::allocate(*sys_, 64, "t_ive_data_bounds");
+    ASSERT_TRUE(buffer) << buffer.error();
+    EXPECT_FALSE(ive::Data::of(*buffer, 0, 1, 16));
+    EXPECT_FALSE(ive::Data::of(*buffer, 1, 0, 16));
+}
+
 TEST_F(Ive, DmaFillsAPattern) {
     auto dst = axera::UncachedBuffer::allocate(*sys_, kW * kH, "t_ive_fill");
     ASSERT_TRUE(dst);
@@ -865,14 +872,16 @@ protected:
 };
 
 TEST_F(Ive, ViewsTakeTheEnginePitch) {
-    auto buf = axera::UncachedBuffer::allocate(*sys_, 112 * 10, "t_ive_view");
+    auto buf = axera::UncachedBuffer::allocate(*sys_, 112 * 10 + 16, "t_ive_view");
     ASSERT_TRUE(buf);
     const auto view = ive::Image::view(*buf, ive::ImageType::u8c1, 100, 10);
     ASSERT_TRUE(view);
     EXPECT_EQ(view->stride(), 112U);
+    EXPECT_EQ(view->bytes().size(), 1120U);
     EXPECT_FALSE(ive::Image::view(*buf, ive::ImageType::u8c1, 100, 11)) << "11 rows of 112 do not fit";
     EXPECT_FALSE(ive::Image::view(*buf, ive::ImageType::u16c1, 100, 10)) << "U16 rows are 224 bytes";
     EXPECT_FALSE(ive::Image::view(*buf, ive::ImageType::u8c1, 0, 10));
+    EXPECT_FALSE(ive::Image::view(*buf, ive::ImageType::u64c1, 1U << 31U, 1U << 31U));
     // 16 elements, where the engine's 16-byte walk agrees.
     EXPECT_EQ(ive::Image::pitch_of(ive::ImageType::u8c1, 100), 112U);
     EXPECT_EQ(ive::Image::pitch_of(ive::ImageType::u16c1, 105), 112U);

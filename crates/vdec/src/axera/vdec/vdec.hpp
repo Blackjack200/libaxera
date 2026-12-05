@@ -200,12 +200,14 @@ private:
 
 class Decoding;
 
-/// A decoder group (`AX_VDEC_CreateGrpEx` + group parameters + channel
+/// A decoder group (`AX_VDEC_CreateGrp` / `CreateGrpEx` + group parameters + channel
 /// attributes + pools + `EnableChn`, in one step; torn down in reverse).
 /// A shared handle.
 class Group {
 public:
     [[nodiscard]] static std::expected<Group, std::string> create(const Vdec& vdec, const GroupConfig& config);
+    [[nodiscard]] static std::expected<Group, std::string>
+        create_at(const Vdec& vdec, std::int32_t id, const GroupConfig& config);
 
     Group(const Group&)            = default;
     Group& operator=(const Group&) = default;
@@ -257,6 +259,8 @@ private:
     friend class Channel;
     friend class Decoding;
     struct State;
+    [[nodiscard]] static std::expected<Group, std::string>
+        create_impl(const Vdec& vdec, std::optional<std::int32_t> id, const GroupConfig& config);
     Group(std::shared_ptr<const State> state, std::int32_t id, Payload payload) noexcept
         : state_{std::move(state)}, id_{id}, payload_{payload} {}
 

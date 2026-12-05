@@ -705,10 +705,6 @@ std::expected<DutyCycle, std::string> Ivps::duty_cycle() const {
     });
 }
 
-std::expected<void, std::string> Ivps::close_all_fds() const {
-    return check_status("AX_IVPS_CloseAllFd", AX_IVPS_CloseAllFd());
-}
-
 // --- TDP -------------------------------------------------------------------------
 
 std::expected<void, std::string>
@@ -1197,6 +1193,15 @@ struct Group::State {
 };
 
 std::expected<Group, std::string> Group::create(const Ivps& ivps, const GroupConfig& config) {
+    return create_impl(ivps, std::nullopt, config);
+}
+
+std::expected<Group, std::string> Group::create_at(const Ivps& ivps, std::int32_t id, const GroupConfig& config) {
+    return create_impl(ivps, id, config);
+}
+
+std::expected<Group, std::string>
+    Group::create_impl(const Ivps& ivps, std::optional<std::int32_t> requested_id, const GroupConfig& config) {
     SdkPipeline pipeline;
     if (auto ok = fill_pipeline(config.input, config.outputs, config.debug_fifo_depth, pipeline); !ok) {
         return std::unexpected(std::move(ok).error());
@@ -1205,8 +1210,9 @@ std::expected<Group, std::string> Group::create(const Ivps& ivps, const GroupCon
     AX_IVPS_GRP_ATTR_T grp_attr{};
     grp_attr.nInFifoDepth = config.input_fifo_depth;
     grp_attr.ePipeline    = AX_IVPS_PIPELINE_DEFAULT;
-    IVPS_GRP id           = 0;
-    if (auto ok = check_status("AX_IVPS_CreateGrpEx", AX_IVPS_CreateGrpEx(&id, &grp_attr)); !ok) {
+    IVPS_GRP id         = requested_id.value_or(0);
+    const AX_S32 status = requested_id ? AX_IVPS_CreateGrp(id, &grp_attr) : AX_IVPS_CreateGrpEx(&id, &grp_attr);
+    if (auto ok = check_status(requested_id ? "AX_IVPS_CreateGrp" : "AX_IVPS_CreateGrpEx", status); !ok) {
         return std::unexpected(std::move(ok).error());
     }
 
@@ -1409,14 +1415,6 @@ std::expected<std::optional<Frame>, std::string> Channel::receive(Timeout timeou
         return std::unexpected(std::move(ok).error());
     }
     return lend(group.ivps.sys(), group_, group_id_, chn, frame, AX_IVPS_ReleaseChnFrame, "AX_IVPS_ReleaseChnFrame");
-}
-
-std::expected<int, std::string> Channel::fd() const {
-    const AX_S32 fd = AX_IVPS_GetChnFd(group_id_, static_cast<IVPS_CHN>(index_));
-    if (fd < 0) {
-        return std::unexpected(call_failed("AX_IVPS_GetChnFd", fd));
-    }
-    return fd;
 }
 
 namespace {

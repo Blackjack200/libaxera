@@ -25,7 +25,7 @@
 
 namespace {
 
-using axera::CachedBuffer;
+using axera::UncachedBuffer;
 using Clock = std::chrono::steady_clock;
 namespace dma = axera::dma;
 
@@ -60,7 +60,7 @@ std::expected<std::string, std::string> run() {
     if (!sys) {
         return std::unexpected(sys.error());
     }
-    auto alloc = [&](std::uint32_t size) { return CachedBuffer::allocate(*sys, size, "dma_copy"); };
+    auto alloc = [&](std::uint32_t size) { return UncachedBuffer::allocate(*sys, size, "dma_copy"); };
     std::string report;
 
     // --- Blocking copy / fill / checksum --------------------------------------------------
@@ -161,7 +161,7 @@ std::expected<std::string, std::string> run() {
         return std::unexpected(xor_engine.error());
     }
     constexpr std::uint32_t stripe = 64U << 10U;
-    std::vector<CachedBuffer> data;
+    std::vector<UncachedBuffer> data;
     for (std::uint32_t i = 0; i < 3; ++i) {
         auto d = alloc(stripe);
         if (!d) {

@@ -114,7 +114,7 @@ public:
     template <Caching C>
     [[nodiscard]] static std::optional<Data>
         of(const CmmBuffer<C>& buffer, std::uint32_t width, std::uint32_t height, std::uint32_t stride) {
-        if (stride < width || std::uint64_t{stride} * height > buffer.size()) {
+        if (width == 0 || height == 0 || stride < width || std::uint64_t{stride} * height > buffer.size()) {
             return std::nullopt;
         }
         return Data{Memory::of(buffer), width, height, stride};

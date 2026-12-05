@@ -89,9 +89,10 @@ TEST_F(DmaVenc, CopiedAndRestridedFramesEncodeIdentically) {
         const auto original = axera::Frame::in_buffer(*sys_, *src_memory, *packed, ai::frame_meta(k));
         ASSERT_TRUE(original) << original.error();
         ASSERT_TRUE(ai::paint(ai::Scene::waves(kSize), k, *original));
-        // Fill the cached copy with the CPU first: stale dirty lines must not
-        // survive the transfer (the DMA crate flushes, then invalidates).
+        // Fill the cached copy with the CPU first, then write those lines back
+        // so no dirty line lands over the transfer's result later.
         std::ranges::fill(copy_memory->bytes(), std::byte{0x55});
+        ASSERT_TRUE(copy_memory->flush());
 
         // A plain copy through the blocking helper...
         const auto whole = dma::Copy::of(dma::Region::of(*src_memory), dma::Region::of(*copy_memory));

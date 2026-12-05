@@ -211,9 +211,15 @@ std::optional<ImageLayout> ImageLayout::with_stride(
     for (std::size_t i = 0; i < planes->size(); ++i) {
         const PlaneFormat& p      = (*planes)[i];
         const std::uint32_t pstride = stride >> p.horizontal_shift;
-        const std::uint32_t rows = (height + (1U << p.vertical_shift) - 1U) >> p.vertical_shift;
-        const std::uint64_t bytes = (std::uint64_t{pstride} * rows * p.bits_per_pixel + 7U) / 8U;
-        if (offset + bytes > UINT32_MAX) {
+        const std::uint32_t row_granule = 1U << p.vertical_shift;
+        const std::uint32_t rows = height / row_granule + (height % row_granule != 0);
+        const std::uint64_t row_bits = std::uint64_t{pstride} * rows;
+        if (row_bits > UINT64_MAX / p.bits_per_pixel) {
+            return std::nullopt;
+        }
+        const std::uint64_t bits = row_bits * p.bits_per_pixel;
+        const std::uint64_t bytes = bits / 8U + (bits % 8U != 0);
+        if (bytes > UINT32_MAX - offset) {
             return std::nullopt;
         }
         std::span{layout.planes_}[i] = PlaneLayout{

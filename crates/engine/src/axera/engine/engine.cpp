@@ -112,8 +112,12 @@ template <typename T>
     if (!data_type) {
         return std::unexpected(std::format("tensor with unknown data type {}", static_cast<int>(meta.eDataType)));
     }
-    if (meta.eLayout > AX_ENGINE_TENSOR_LAYOUT_NCHW || meta.eMemoryType > AX_ENGINE_MT_OCM) {
+    if (meta.eLayout < AX_ENGINE_TENSOR_LAYOUT_UNKNOWN || meta.eLayout > AX_ENGINE_TENSOR_LAYOUT_NCHW ||
+        meta.eMemoryType < AX_ENGINE_MT_PHYSICAL || meta.eMemoryType > AX_ENGINE_MT_OCM) {
         return std::unexpected(std::string{"tensor with unknown layout or memory type"});
+    }
+    if (meta.nShapeSize != 0 && meta.pShape == nullptr) {
+        return std::unexpected(std::string{"tensor has dimensions but no shape"});
     }
     const auto shape = sdk_array(meta.pShape, meta.nShapeSize);
     TensorInfo info{
@@ -138,6 +142,9 @@ template <typename T>
 }
 
 [[nodiscard]] std::expected<IoInfo, std::string> io_from(const AX_ENGINE_IO_INFO_T& io) {
+    if ((io.nInputSize != 0 && io.pInputs == nullptr) || (io.nOutputSize != 0 && io.pOutputs == nullptr)) {
+        return std::unexpected(std::string{"IO metadata has a count but no tensor array"});
+    }
     IoInfo info{
         .inputs    = {},
         .outputs   = {},
@@ -212,8 +219,8 @@ std::string Npu::version() const {
 }
 
 std::expected<ModelType, std::string> Npu::model_type(std::span<const std::byte> model) const {
-    if (model.size() > std::numeric_limits<AX_U32>::max()) {
-        return std::unexpected(std::string{"model larger than 4 GiB"});
+    if (model.empty() || model.size() > std::numeric_limits<AX_U32>::max()) {
+        return std::unexpected(std::format("model of {} B cannot be inspected", model.size()));
     }
     AX_ENGINE_MODEL_TYPE_T type{};
     if (auto ok = check_status(
@@ -268,19 +275,23 @@ std::expected<Model, std::string>
         extra.pName = state->name.data();
     }
 
-    AX_ENGINE_HANDLE handle = nullptr;
     if (auto ok = check_status(
             "AX_ENGINE_CreateHandleV2",
             AX_ENGINE_CreateHandleV2(
-                &handle, state->data.data(), static_cast<AX_U32>(state->data.size()), &extra));
+                &state->handle, state->data.data(), static_cast<AX_U32>(state->data.size()), &extra));
         !ok) {
         return std::unexpected(std::move(ok).error());
     }
-    state->handle = handle;
+    if (state->handle == nullptr) {
+        return std::unexpected(std::string{"AX_ENGINE_CreateHandleV2 returned no handle"});
+    }
 
     AX_ENGINE_IO_INFO_T* io = nullptr;
-    if (auto ok = check_status("AX_ENGINE_GetIOInfo", AX_ENGINE_GetIOInfo(handle, &io)); !ok) {
+    if (auto ok = check_status("AX_ENGINE_GetIOInfo", AX_ENGINE_GetIOInfo(state->handle, &io)); !ok) {
         return std::unexpected(std::move(ok).error());
+    }
+    if (io == nullptr) {
+        return std::unexpected(std::string{"AX_ENGINE_GetIOInfo returned no IO metadata"});
     }
     auto parsed = io_from(*io);
     if (!parsed) {
@@ -289,14 +300,17 @@ std::expected<Model, std::string>
     state->io = *std::move(parsed);
 
     AX_U32 group_count = 0;
-    if (auto ok = check_status("AX_ENGINE_GetGroupIOInfoCount", AX_ENGINE_GetGroupIOInfoCount(handle, &group_count));
+    if (auto ok = check_status("AX_ENGINE_GetGroupIOInfoCount", AX_ENGINE_GetGroupIOInfoCount(state->handle, &group_count));
         !ok) {
         return std::unexpected(std::move(ok).error());
     }
     for (AX_U32 g = 0; g < group_count; ++g) {
         AX_ENGINE_IO_INFO_T* group = nullptr;
-        if (auto ok = check_status("AX_ENGINE_GetGroupIOInfo", AX_ENGINE_GetGroupIOInfo(handle, g, &group)); !ok) {
+        if (auto ok = check_status("AX_ENGINE_GetGroupIOInfo", AX_ENGINE_GetGroupIOInfo(state->handle, g, &group)); !ok) {
             return std::unexpected(std::move(ok).error());
+        }
+        if (group == nullptr) {
+            return std::unexpected(std::format("AX_ENGINE_GetGroupIOInfo returned no IO metadata for group {}", g));
         }
         auto info = io_from(*group);
         if (!info) {
@@ -306,7 +320,7 @@ std::expected<Model, std::string>
     }
 
     AX_ENGINE_MODEL_TYPE_T type{};
-    if (auto ok = check_status("AX_ENGINE_GetHandleModelType", AX_ENGINE_GetHandleModelType(handle, &type)); !ok) {
+    if (auto ok = check_status("AX_ENGINE_GetHandleModelType", AX_ENGINE_GetHandleModelType(state->handle, &type)); !ok) {
         return std::unexpected(std::move(ok).error());
     }
     auto model_type = model_type_from(type);
@@ -355,6 +369,9 @@ std::expected<ModelContext, std::string> Model::create_context() const {
     if (auto ok = check_status("AX_ENGINE_CreateContextV2", AX_ENGINE_CreateContextV2(state_->handle, &context)); !ok) {
         return std::unexpected(std::move(ok).error());
     }
+    if (context == nullptr) {
+        return std::unexpected(std::string{"AX_ENGINE_CreateContextV2 returned no context"});
+    }
     return ModelContext{*this, std::make_shared<const ModelContext::State>(ModelContext::State{context})};
 }
 
@@ -368,6 +385,56 @@ struct RunIo {
     AX_ENGINE_IO_SETTING_T setting{};
     AX_ENGINE_IO_T io{};
 };
+
+[[nodiscard]] std::optional<std::uint32_t> element_bytes(DataType type) noexcept {
+    switch (type) {
+    case DataType::uint8:
+    case DataType::sint8: return 1;
+    case DataType::uint16:
+    case DataType::sint16:
+    case DataType::bfloat16:
+    case DataType::uint10_packed:
+    case DataType::uint12_packed:
+    case DataType::uint14_packed:
+    case DataType::uint16_packed: return 2;
+    case DataType::float32:
+    case DataType::sint32:
+    case DataType::uint32: return 4;
+    case DataType::float64: return 8;
+    case DataType::unknown: return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] std::expected<void, std::string> check_strides(
+    std::string_view what, const TensorInfo& tensor, const TensorView& view, std::uint32_t images) {
+    const auto& strides = *view.strides();
+    if (strides.empty() || strides.size() != tensor.shape.size()) {
+        return std::unexpected(std::format(
+            "{} '{}': {} strides for a {}-d tensor", what, tensor.name, strides.size(), tensor.shape.size()));
+    }
+    const auto item_bytes = element_bytes(tensor.data_type);
+    if (!item_bytes) {
+        return std::unexpected(std::format("{} '{}': custom strides need a known data type", what, tensor.name));
+    }
+    const std::uint64_t capacity = view.bytes().size() / images;
+    std::uint64_t required       = *item_bytes;
+    for (std::size_t dimension = 0; dimension < strides.size(); ++dimension) {
+        const std::int32_t count  = tensor.shape[dimension];
+        const std::int32_t stride = strides[dimension];
+        if (count <= 0 || stride < 0) {
+            return std::unexpected(std::format(
+                "{} '{}': dimension {} has size {} and stride {}", what, tensor.name, dimension, count, stride));
+        }
+        const std::uint32_t elements = static_cast<std::uint32_t>(count - 1);
+        const std::uint32_t step     = static_cast<std::uint32_t>(stride);
+        if (required > capacity || (step != 0 && elements > (capacity - required) / step)) {
+            return std::unexpected(std::format("{} '{}': strides exceed the buffer", what, tensor.name));
+        }
+        required += std::uint64_t{elements} * step;
+    }
+    return {};
+}
 
 /// `images` is the batch the run asks for: the NPU reads and writes that many
 /// tensors back to back (measured: batch 2 on a fixed-batch-1 model is
@@ -392,28 +459,12 @@ struct RunIo {
         b.pVirAddr = v.bytes().data();
         b.nSize    = static_cast<AX_U32>(v.bytes().size());
         if (v.strides()) {
-            if (v.strides()->size() != t.shape.size()) {
-                return std::unexpected(std::format(
-                    "{} '{}': {} strides for a {}-d tensor", what, t.name, v.strides()->size(), t.shape.size()));
+            if (auto ok = check_strides(what, t, v, images); !ok) {
+                return ok;
             }
             strides.emplace_back(v.strides()->begin(), v.strides()->end());
             b.pStride     = strides.back().data();
             b.nStrideSize = static_cast<AX_U8>(strides.back().size());
-        }
-    }
-    return {};
-}
-
-[[nodiscard]] std::expected<void, std::string> maintain(std::span<const TensorView> views, bool flush) {
-    for (const TensorView& v : views) {
-        if (v.caching() != Caching::cached) {
-            continue;
-        }
-        const AX_S32 status =
-            flush ? AX_SYS_MflushCache(std::to_underlying(v.phys()), v.bytes().data(), static_cast<AX_U32>(v.bytes().size()))
-                  : AX_SYS_MinvalidateCache(std::to_underlying(v.phys()), v.bytes().data(), static_cast<AX_U32>(v.bytes().size()));
-        if (auto ok = check_status(flush ? "AX_SYS_MflushCache" : "AX_SYS_MinvalidateCache", status); !ok) {
-            return ok;
         }
     }
     return {};
@@ -451,20 +502,7 @@ template <typename Invoke>
         run.io.pIoSetting     = &run.setting;
     }
 
-    // Outputs are cleaned too: a dirty CPU line over an output would otherwise
-    // be written back over the NPU's result, at eviction or by the invalidate
-    // below (measured: zeroing cached outputs between runs made identical runs
-    // disagree).
-    if (auto ok = maintain(inputs, true); !ok) {
-        return ok;
-    }
-    if (auto ok = maintain(outputs, true); !ok) {
-        return ok;
-    }
-    if (auto ok = std::forward<Invoke>(invoke)(&run.io); !ok) {
-        return ok;
-    }
-    return maintain(outputs, false);
+    return std::forward<Invoke>(invoke)(&run.io);
 }
 
 } // namespace

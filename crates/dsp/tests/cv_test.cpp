@@ -206,6 +206,7 @@ TEST_F(Cv, OperandConstructorsRejectBadShapes) {
     EXPECT_FALSE(dsp::Nv12::in(b, 31, 32, 32));
     EXPECT_FALSE(dsp::Nv12::in(b, 32, 31, 32));
     EXPECT_FALSE(dsp::Nv12::in(b, 64, 64, 64)) << "needs 6 KiB";
+    EXPECT_FALSE(dsp::Nv12::in(b, 2, 0xAAAAAAACU, UINT32_MAX));
     const auto img = dsp::Nv12::in(b, 32, 32, 64);
     ASSERT_TRUE(img);
     EXPECT_EQ(std::to_underlying(img->chroma().phys()) - std::to_underlying(img->luma().phys()), 64U * 32U);
